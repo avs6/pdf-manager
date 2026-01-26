@@ -1,0 +1,13 @@
+[project]
+name = "pdf-manager"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "pyinstaller>=6.18.0",
+    "pymupdf>=1.24.14",
+    "pypdf>=5.1.0",
+    "python-multipart>=0.0.12",
+    "streamlit>=1.41.0",
+]
