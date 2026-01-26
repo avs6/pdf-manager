@@ -2,29 +2,32 @@ from __future__ import annotations
 
 import io
 import zipfile
-from typing import List, Tuple, Dict, Optional
+from typing import Dict, List, Tuple
 
 import streamlit as st
 
 from pdf_ops import (
     PDFOpError,
-    page_count,
-    merge_pdfs,
-    extract_pages,
-    delete_pages,
-    reorder_pages,
-    split_all_pages,
-    split_by_ranges,
-    rotate_pages,
-    get_metadata,
-    set_metadata,
-    encrypt_pdf,
-    decrypt_pdf,
-    watermark_pdf,
     add_text_stamp,
     compress_pdf_best_effort,
+    decrypt_pdf,
+    delete_pages,
+    encrypt_pdf,
+    extract_pages,
+    fill_form_fields,
+    get_metadata,
+    list_form_fields,
+    merge_pdfs,
+    ocr_to_searchable_pdf,
+    page_count,
+    reorder_pages,
+    render_page_thumbnails,
+    rotate_pages,
+    set_metadata,
+    split_all_pages,
+    split_by_ranges,
+    watermark_pdf,
 )
-
 
 st.set_page_config(page_title="PDF Manager", layout="wide")
 
@@ -49,8 +52,8 @@ def parse_pages_list(text: str) -> List[int]:
             out.extend(list(range(a, b + 1)))
         else:
             out.append(int(p))
-    # keep stable unique order
-    seen = []
+    # stable unique
+    seen: List[int] = []
     for x in out:
         if x not in seen:
             seen.append(x)
@@ -85,14 +88,15 @@ def to_zip_bytes(files: List[Tuple[str, bytes]]) -> bytes:
 
 
 def bytes_size(n: int) -> str:
+    x = float(n)
     for unit in ["B", "KB", "MB", "GB"]:
-        if n < 1024:
-            return f"{n:.0f} {unit}"
-        n /= 1024
-    return f"{n:.1f} TB"
+        if x < 1024:
+            return f"{x:.0f} {unit}"
+        x /= 1024
+    return f"{x:.1f} TB"
 
 
-st.title("📄 PDF Manager (Streamlit)")
+st.title("📄 PDF Manager")
 
 with st.sidebar:
     st.header("Upload")
@@ -101,28 +105,47 @@ with st.sidebar:
         type=["pdf"],
         accept_multiple_files=True,
     )
-
     st.divider()
     st.caption("Tip: For merge, the upload order matters. You can re-order in the Merge tool too.")
-
 
 if not uploaded:
     st.info("Upload PDF(s) from the sidebar to begin.")
     st.stop()
 
 # Cache uploaded bytes in session
-if "pdfs" not in st.session_state:
-    st.session_state.pdfs = []  # List[Tuple[name, bytes]]
-
-# refresh state with current upload
 st.session_state.pdfs = [(f.name, f.getvalue()) for f in uploaded]
+pdf_map: Dict[str, bytes] = dict(st.session_state.pdfs)
+pdf_names = list(pdf_map.keys())
 
-pdf_names = [n for n, _ in st.session_state.pdfs]
-
-
-tab_merge, tab_split, tab_extract, tab_edit, tab_watermark, tab_meta, tab_security, tab_opt = st.tabs(
-    ["Merge", "Split", "Extract", "Edit Pages", "Watermark / Stamp", "Metadata", "Encrypt / Decrypt", "Optimize"]
+tabs = st.tabs(
+    [
+        "Merge",
+        "Split",
+        "Extract",
+        "Edit Pages",
+        "Pages (Thumbnails)",
+        "OCR",
+        "Forms",
+        "Watermark / Stamp",
+        "Metadata",
+        "Encrypt / Decrypt",
+        "Optimize",
+    ]
 )
+
+(
+    tab_merge,
+    tab_split,
+    tab_extract,
+    tab_edit,
+    tab_pages,
+    tab_ocr,
+    tab_forms,
+    tab_watermark,
+    tab_meta,
+    tab_security,
+    tab_opt,
+) = tabs
 
 # ---------- MERGE ----------
 with tab_merge:
@@ -135,29 +158,43 @@ with tab_merge:
         default=pdf_names,
     )
 
-    pw_map: Dict[str, str] = {}
-    with st.expander("Passwords (only if some inputs are encrypted)"):
-        for name in order:
-            pw_map[name] = st.text_input(f"Password for {name}", type="password", key=f"merge_pw_{name}")
+    if not order:
+        st.warning("Select at least one PDF.")
+    else:
+        pw_map: Dict[str, str] = {}
+        with st.expander("Passwords (only if some inputs are encrypted)"):
+            for name in order:
+                pw_map[name] = st.text_input(
+                    f"Password for {name}",
+                    type="password",
+                    key=f"merge_pw_{name}",
+                )
 
-    colA, colB = st.columns([1, 2])
-    with colA:
-        out_name = st.text_input("Output filename", value="merged.pdf")
+        colA, colB = st.columns([1, 2])
+        with colA:
+            out_name = st.text_input("Output filename", value="merged.pdf")
 
-    if st.button("✅ Merge", type="primary"):
-        try:
-            selected = [(n, dict(st.session_state.pdfs)[n]) for n in order]
-            result = merge_pdfs(selected, passwords=pw_map)
-            st.success(f"Merged OK • {bytes_size(len(result))}")
-            st.download_button("⬇️ Download merged PDF", data=result, file_name=out_name, mime="application/pdf")
-        except PDFOpError as e:
-            st.error(str(e))
+        if st.button("✅ Merge", type="primary"):
+            try:
+                selected = [(n, pdf_map[n]) for n in order]
+                result = merge_pdfs(selected, passwords=pw_map)
+                st.success(f"Merged OK • {bytes_size(len(result))}")
+                st.download_button(
+                    "⬇️ Download merged PDF",
+                    data=result,
+                    file_name=out_name,
+                    mime="application/pdf",
+                )
+            except PDFOpError as e:
+                st.error(str(e))
+            except Exception as e:
+                st.error(str(e))
 
 # ---------- SPLIT ----------
 with tab_split:
     st.subheader("Split PDF")
     base_name = st.selectbox("Choose a PDF to split", options=pdf_names, key="split_pdf")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="split_pw")
 
     try:
@@ -175,8 +212,13 @@ with tab_split:
                 parts = split_all_pages(base_bytes, password=pw or None)
                 z = to_zip_bytes(parts)
                 st.success(f"Created {len(parts)} PDFs • ZIP {bytes_size(len(z))}")
-                st.download_button("⬇️ Download ZIP", data=z, file_name=f"{base_name}_split_pages.zip", mime="application/zip")
-            except PDFOpError as e:
+                st.download_button(
+                    "⬇️ Download ZIP",
+                    data=z,
+                    file_name=f"{base_name}_split_pages.zip",
+                    mime="application/zip",
+                )
+            except Exception as e:
                 st.error(str(e))
     else:
         ranges_text = st.text_input("Ranges (e.g. 1-3, 4-10, 11-11)", value="1-1")
@@ -186,7 +228,12 @@ with tab_split:
                 parts = split_by_ranges(base_bytes, ranges, password=pw or None)
                 z = to_zip_bytes(parts)
                 st.success(f"Created {len(parts)} PDFs • ZIP {bytes_size(len(z))}")
-                st.download_button("⬇️ Download ZIP", data=z, file_name=f"{base_name}_split_ranges.zip", mime="application/zip")
+                st.download_button(
+                    "⬇️ Download ZIP",
+                    data=z,
+                    file_name=f"{base_name}_split_ranges.zip",
+                    mime="application/zip",
+                )
             except Exception as e:
                 st.error(str(e))
 
@@ -194,7 +241,7 @@ with tab_split:
 with tab_extract:
     st.subheader("Extract Pages")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="extract_pdf")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="extract_pw")
 
     try:
@@ -214,7 +261,12 @@ with tab_extract:
                 raise PDFOpError("No pages selected.")
             result = extract_pages(base_bytes, pages, password=pw or None)
             st.success(f"Extracted {len(pages)} page(s) • {bytes_size(len(result))}")
-            st.download_button("⬇️ Download extracted PDF", data=result, file_name=out_name, mime="application/pdf")
+            st.download_button(
+                "⬇️ Download extracted PDF",
+                data=result,
+                file_name=out_name,
+                mime="application/pdf",
+            )
         except Exception as e:
             st.error(str(e))
 
@@ -222,7 +274,7 @@ with tab_extract:
 with tab_edit:
     st.subheader("Edit Pages (delete / reorder / rotate)")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="edit_pdf")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="edit_pw")
 
     try:
@@ -241,7 +293,12 @@ with tab_edit:
                 raise PDFOpError("No pages selected for deletion.")
             result = delete_pages(base_bytes, pages, password=pw or None)
             st.success(f"Deleted {len(pages)} page(s) • {bytes_size(len(result))}")
-            st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_deleted.pdf", mime="application/pdf")
+            st.download_button(
+                "⬇️ Download PDF",
+                data=result,
+                file_name=f"{base_name}_deleted.pdf",
+                mime="application/pdf",
+            )
         except Exception as e:
             st.error(str(e))
 
@@ -254,7 +311,12 @@ with tab_edit:
             order = [int(x.strip()) for x in reorder_text.split(",") if x.strip()]
             result = reorder_pages(base_bytes, order, password=pw or None)
             st.success(f"Reordered pages • {bytes_size(len(result))}")
-            st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_reordered.pdf", mime="application/pdf")
+            st.download_button(
+                "⬇️ Download PDF",
+                data=result,
+                file_name=f"{base_name}_reordered.pdf",
+                mime="application/pdf",
+            )
         except Exception as e:
             st.error(str(e))
 
@@ -267,22 +329,172 @@ with tab_edit:
             pages = parse_pages_list(rot_pages_text) if rot_pages_text.strip() else None
             result = rotate_pages(base_bytes, rot, pages_1based=pages, password=pw or None)
             st.success(f"Rotated • {bytes_size(len(result))}")
-            st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_rotated.pdf", mime="application/pdf")
+            st.download_button(
+                "⬇️ Download PDF",
+                data=result,
+                file_name=f"{base_name}_rotated.pdf",
+                mime="application/pdf",
+            )
         except Exception as e:
             st.error(str(e))
+
+# ---------- PAGES (THUMBNAILS) ----------
+with tab_pages:
+    st.subheader("Pages: thumbnails + selection")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="thumb_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="thumb_pw")
+    max_dim = st.slider("Thumbnail size", 120, 420, 240, 20)
+
+    thumbs_key = f"thumbs::{base_name}::{max_dim}"
+    if st.button("Generate thumbnails"):
+        try:
+            thumbs = render_page_thumbnails(base_bytes, password=pw or None, max_dim=max_dim)
+            st.session_state[thumbs_key] = thumbs
+            st.success(f"Rendered {len(thumbs)} thumbnails.")
+        except Exception as e:
+            st.error(str(e))
+
+    thumbs = st.session_state.get(thumbs_key)
+    if thumbs:
+        st.caption("Select pages. Selection order is preserved.")
+        selected_pages: List[int] = []
+
+        cols = st.columns(4)
+        for idx, (pno, png) in enumerate(thumbs):
+            with cols[idx % 4]:
+                st.image(png, caption=f"Page {pno}", use_container_width=True)
+                if st.checkbox(f"Select {pno}", key=f"sel_{base_name}_{pno}"):
+                    selected_pages.append(pno)
+
+        st.write("Selected:", selected_pages if selected_pages else "None")
+
+        colA, colB, colC = st.columns(3)
+
+        with colA:
+            if st.button("Extract selected → PDF"):
+                try:
+                    if not selected_pages:
+                        raise PDFOpError("Select at least one page.")
+                    result = extract_pages(base_bytes, selected_pages, password=pw or None)
+                    st.download_button(
+                        "Download extracted PDF",
+                        data=result,
+                        file_name=f"{base_name}_selected.pdf",
+                        mime="application/pdf",
+                    )
+                except Exception as e:
+                    st.error(str(e))
+
+        with colB:
+            if st.button("Delete selected → PDF"):
+                try:
+                    if not selected_pages:
+                        raise PDFOpError("Select at least one page.")
+                    result = delete_pages(base_bytes, selected_pages, password=pw or None)
+                    st.download_button(
+                        "Download deleted PDF",
+                        data=result,
+                        file_name=f"{base_name}_deleted_selected.pdf",
+                        mime="application/pdf",
+                    )
+                except Exception as e:
+                    st.error(str(e))
+
+        with colC:
+            if st.button("Reorder to selection order → PDF"):
+                try:
+                    if not selected_pages:
+                        raise PDFOpError("Select at least one page.")
+                    n = page_count(base_bytes, password=pw or None)
+                    rest = [p for p in range(1, n + 1) if p not in selected_pages]
+                    new_order = selected_pages + rest
+                    result = reorder_pages(base_bytes, new_order, password=pw or None)
+                    st.download_button(
+                        "Download reordered PDF",
+                        data=result,
+                        file_name=f"{base_name}_reordered_selected_first.pdf",
+                        mime="application/pdf",
+                    )
+                except Exception as e:
+                    st.error(str(e))
+
+# ---------- OCR ----------
+with tab_ocr:
+    st.subheader("OCR: make scanned PDFs searchable")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="ocr_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="ocr_pw")
+
+    lang = st.text_input("Tesseract language(s)", value="eng")
+    dpi = st.slider("OCR DPI", 150, 400, 300, 50)
+
+    if st.button("Run OCR → Searchable PDF", type="primary"):
+        try:
+            result = ocr_to_searchable_pdf(base_bytes, password=pw or None, lang=lang, dpi=int(dpi))
+            st.success("OCR complete.")
+            st.download_button(
+                "Download searchable PDF",
+                data=result,
+                file_name=f"{base_name}_ocr.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+            st.info("Tip: ensure Tesseract is installed and on PATH (or configured).")
+
+# ---------- FORMS ----------
+with tab_forms:
+    st.subheader("Forms: fill + flatten")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="form_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="form_pw")
+
+    if st.button("Load form fields"):
+        try:
+            fields = list_form_fields(base_bytes, password=pw or None)
+            st.session_state["form_fields"] = fields
+            st.success(f"Found {len(fields)} field(s).")
+        except Exception as e:
+            st.error(str(e))
+
+    fields = st.session_state.get("form_fields", {})
+    if fields:
+        st.caption("Edit values below, then Fill or Fill+Flatten.")
+        edited: Dict[str, str] = {}
+        for k, v in fields.items():
+            edited[k] = st.text_input(k, value=v, key=f"ff_{k}")
+
+        flatten = st.checkbox("Flatten (rasterize) after filling", value=False)
+
+        if st.button("Apply form values"):
+            try:
+                result = fill_form_fields(base_bytes, edited, password=pw or None, flatten=flatten)
+                out_name = f"{base_name}_filled.pdf" if not flatten else f"{base_name}_filled_flattened.pdf"
+                st.download_button(
+                    "Download result",
+                    data=result,
+                    file_name=out_name,
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
 
 # ---------- WATERMARK / STAMP ----------
 with tab_watermark:
     st.subheader("Watermark / Text Stamp")
     base_name = st.selectbox("Base PDF", options=pdf_names, key="wm_base")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
     pw_base = st.text_input("Base PDF password (if encrypted)", type="password", key="wm_base_pw")
 
     tool = st.radio("Tool", ["PDF watermark (overlay another PDF)", "Text stamp"], horizontal=True)
 
     if tool == "PDF watermark (overlay another PDF)":
         wm_name = st.selectbox("Watermark PDF", options=pdf_names, key="wm_pdf")
-        wm_bytes = dict(st.session_state.pdfs)[wm_name]
+        wm_bytes = pdf_map[wm_name]
         pw_wm = st.text_input("Watermark PDF password (if encrypted)", type="password", key="wm_pw")
         wm_page = st.number_input("Watermark page (1-based)", min_value=1, value=1, step=1)
 
@@ -296,7 +508,12 @@ with tab_watermark:
                     password_watermark=pw_wm or None,
                 )
                 st.success(f"Watermarked • {bytes_size(len(result))}")
-                st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_watermarked.pdf", mime="application/pdf")
+                st.download_button(
+                    "⬇️ Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_watermarked.pdf",
+                    mime="application/pdf",
+                )
             except Exception as e:
                 st.error(str(e))
     else:
@@ -318,7 +535,12 @@ with tab_watermark:
                     password=pw_base or None,
                 )
                 st.success(f"Stamped • {bytes_size(len(result))}")
-                st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_stamped.pdf", mime="application/pdf")
+                st.download_button(
+                    "⬇️ Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_stamped.pdf",
+                    mime="application/pdf",
+                )
             except Exception as e:
                 st.error(str(e))
 
@@ -326,7 +548,7 @@ with tab_watermark:
 with tab_meta:
     st.subheader("Metadata")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="meta_pdf")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="meta_pw")
 
     col1, col2 = st.columns(2)
@@ -351,7 +573,7 @@ with tab_meta:
 
         if st.button("✅ Save metadata"):
             try:
-                updates = {}
+                updates: Dict[str, str] = {}
                 if title.strip():
                     updates["/Title"] = title.strip()
                 if author.strip():
@@ -366,7 +588,12 @@ with tab_meta:
 
                 result = set_metadata(base_bytes, updates=updates, password=pw or None)
                 st.success(f"Metadata updated • {bytes_size(len(result))}")
-                st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_metadata.pdf", mime="application/pdf")
+                st.download_button(
+                    "⬇️ Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_metadata.pdf",
+                    mime="application/pdf",
+                )
             except Exception as e:
                 st.error(str(e))
 
@@ -374,7 +601,7 @@ with tab_meta:
 with tab_security:
     st.subheader("Encrypt / Decrypt")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="sec_pdf")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
 
     action = st.radio("Action", ["Encrypt", "Decrypt"], horizontal=True)
 
@@ -392,7 +619,12 @@ with tab_security:
                     password=existing_pw or None,
                 )
                 st.success(f"Encrypted • {bytes_size(len(result))}")
-                st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_encrypted.pdf", mime="application/pdf")
+                st.download_button(
+                    "⬇️ Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_encrypted.pdf",
+                    mime="application/pdf",
+                )
             except Exception as e:
                 st.error(str(e))
 
@@ -402,7 +634,12 @@ with tab_security:
             try:
                 result = decrypt_pdf(base_bytes, password=pw)
                 st.success(f"Decrypted • {bytes_size(len(result))}")
-                st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_decrypted.pdf", mime="application/pdf")
+                st.download_button(
+                    "⬇️ Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_decrypted.pdf",
+                    mime="application/pdf",
+                )
             except Exception as e:
                 st.error(str(e))
 
@@ -411,13 +648,18 @@ with tab_opt:
     st.subheader("Optimize (best-effort)")
     st.write("Attempts to reduce size / clean PDF streams using PyMuPDF save optimization.")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="opt_pdf")
-    base_bytes = dict(st.session_state.pdfs)[base_name]
+    base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="opt_pw")
 
     if st.button("🧹 Optimize / compress"):
         try:
             result = compress_pdf_best_effort(base_bytes, password=pw or None)
             st.success(f"Optimized • {bytes_size(len(result))}")
-            st.download_button("⬇️ Download PDF", data=result, file_name=f"{base_name}_optimized.pdf", mime="application/pdf")
+            st.download_button(
+                "⬇️ Download PDF",
+                data=result,
+                file_name=f"{base_name}_optimized.pdf",
+                mime="application/pdf",
+            )
         except Exception as e:
             st.error(str(e))

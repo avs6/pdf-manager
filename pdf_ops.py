@@ -9,6 +9,14 @@ from pypdf.errors import PdfReadError
 
 import fitz  # PyMuPDF
 
+import os
+import tempfile
+from typing import Iterable
+
+from PIL import Image
+import pytesseract
+
+
 
 class PDFOpError(Exception):
     pass
@@ -312,30 +320,225 @@ def add_text_stamp(
     return out
 
 
-def compress_pdf_best_effort(
-    pdf_bytes: bytes,
-    password: Optional[str] = None,
-) -> bytes:
+def compress_pdf_best_effort(pdf_bytes: bytes, password: str | None = None) -> bytes:
     """
-    Best-effort "compression" via PyMuPDF save options:
-    - garbage collection
-    - deflate streams
-    - clean
+    Best-effort size reduction using PyMuPDF supported save options.
+    NOTE: Linearization/Fast-Web-View is no longer supported by PyMuPDF.
+    """
+    import fitz
+    import io
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    out = io.BytesIO()
+    try:
+        # Supported optimization flags (no linearization)
+        doc.save(
+            out,
+            garbage=4,          # cleanup
+            deflate=True,       # compress streams
+            clean=True,         # sanitize/repair
+            pretty=False,       # smaller
+            incremental=False,  # full rewrite for max cleanup
+            # linear=True,      # ❌ removed/unsupported in newer PyMuPDF
+        )
+        return out.getvalue()
+    finally:
+        doc.close()
+
+
+def render_page_thumbnails(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    max_dim: int = 260,
+    dpi: int = 96,
+) -> list[tuple[int, bytes]]:
+    """
+    Returns list of (page_1based, png_bytes) thumbnails.
     """
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     if doc.is_encrypted:
         if not password:
             raise PDFOpError("PDF is encrypted. Provide a password.")
-        ok = doc.authenticate(password)
-        if not ok:
+        if not doc.authenticate(password):
             raise PDFOpError("Incorrect password for encrypted PDF.")
 
-    # Save with optimization flags
-    out = doc.write(
-        garbage=4,
-        deflate=True,
-        clean=True,
-        linear=True,
-    )
+    out: list[tuple[int, bytes]] = []
+    for i in range(len(doc)):
+        page = doc[i]
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+
+        # scale down while preserving aspect ratio
+        w, h = img.size
+        scale = min(max_dim / max(w, h), 1.0)
+        if scale < 1.0:
+            img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", optimize=True)
+        out.append((i + 1, buf.getvalue()))
+
     doc.close()
     return out
+
+def ocr_to_searchable_pdf(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    lang: str = "eng",
+    dpi: int = 300,
+) -> bytes:
+    """
+    Convert a scanned PDF into a searchable PDF using Tesseract.
+    Uses pytesseract's supported API.
+    """
+    import io
+    import fitz
+    from PIL import Image
+    import pytesseract
+    from pypdf import PdfReader, PdfWriter
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    writer = PdfWriter()
+
+    for i in range(len(doc)):
+        page = doc[i]
+
+        # Render page to image
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+        # OCR → searchable PDF page (bytes)
+        pdf_bytes_page = pytesseract.image_to_pdf_or_hocr(
+            img,
+            extension="pdf",
+            lang=lang,
+        )
+
+        # Read generated one-page PDF and append
+        reader = PdfReader(io.BytesIO(pdf_bytes_page))
+        writer.add_page(reader.pages[0])
+
+    doc.close()
+
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def list_form_fields(pdf_bytes: bytes, password: str | None = None) -> dict[str, str]:
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    fields = reader.get_fields() or {}
+    out: dict[str, str] = {}
+    for name, meta in fields.items():
+        val = meta.get("/V")
+        out[str(name)] = "" if val is None else str(val)
+    return out
+
+
+def fill_form_fields(
+    pdf_bytes: bytes,
+    values: dict[str, str],
+    password: str | None = None,
+    flatten: bool = False,
+) -> bytes:
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    writer = PdfWriter()
+    writer.append(reader)
+
+    # Fill values
+    # Note: update_page_form_field_values expects actual page objects
+    for page in writer.pages:
+        writer.update_page_form_field_values(page, values)
+
+    if flatten:
+        # Best-effort flatten: render the filled PDF and rebuild pages.
+        # This works even when "true flatten" isn't supported by the viewer.
+        filled_bytes = _writer_to_bytes(writer)
+        return flatten_pdf(filled_bytes)
+
+    return _writer_to_bytes(writer)
+
+
+def flatten_pdf(pdf_bytes: bytes, password: str | None = None) -> bytes:
+    """
+    Flatten by rasterizing each page to an image and re-embedding as PDF.
+    Tradeoff: text/selectability is lost unless OCR is applied after flattening.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    out = fitz.open()
+    for i in range(len(doc)):
+        page = doc[i]
+        pix = page.get_pixmap(dpi=200, alpha=False)
+        img = fitz.Pixmap(pix)
+
+        # Create a new PDF page and insert the image full-bleed
+        rect = fitz.Rect(0, 0, pix.width, pix.height)
+        new_page = out.new_page(width=rect.width, height=rect.height)
+        new_page.insert_image(rect, pixmap=img)
+
+    result = out.tobytes()
+    out.close()
+    doc.close()
+    return result
+
+from pypdf import PdfReader, PdfWriter
+
+
+def fill_form_fields(
+    pdf_bytes: bytes,
+    values: dict[str, str],
+    password: str | None = None,
+    flatten: bool = False,
+) -> bytes:
+    """
+    Fill AcroForm fields with provided values.
+    Optionally flatten the form.
+    """
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+
+    if reader.is_encrypted:
+        if not password:
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not reader.decrypt(password):
+            raise PDFOpError("Incorrect password.")
+
+    writer = PdfWriter()
+    writer.append(reader)
+
+    # Fill values
+    for page in writer.pages:
+        writer.update_page_form_field_values(page, values)
+
+    if flatten:
+        # Remove AcroForm so fields become static
+        if "/AcroForm" in writer._root_object:
+            writer._root_object.pop("/AcroForm")
+
+    buf = io.BytesIO()
+    writer.write(buf)
+    return buf.getvalue()
