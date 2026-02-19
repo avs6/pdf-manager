@@ -444,6 +444,265 @@ def ocr_to_searchable_pdf(
     return out.getvalue()
 
 
+def pdf_to_images(
+    pdf_bytes: bytes,
+    format: str = "png",
+    dpi: int = 150,
+    pages: list[int] | None = None,
+    password: str | None = None,
+) -> list[tuple[str, bytes]]:
+    """
+    Convert PDF pages to images.
+    pages: 1-based list of pages to convert; None = all pages.
+    Returns list of (filename, image_bytes) pairs.
+    """
+    fmt = format.lower().strip()
+    if fmt not in ("png", "jpg", "jpeg"):
+        raise PDFOpError(f"Unsupported image format: {fmt}")
+    pil_fmt = "PNG" if fmt == "png" else "JPEG"
+    ext = "png" if fmt == "png" else "jpg"
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    if pages is not None:
+        for p in pages:
+            if p < 1 or p > n:
+                doc.close()
+                raise PDFOpError(f"Page {p} out of range (1..{n})")
+        target = pages
+    else:
+        target = list(range(1, n + 1))
+
+    out: list[tuple[str, bytes]] = []
+    for p in target:
+        page = doc[p - 1]
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        buf = io.BytesIO()
+        img.save(buf, format=pil_fmt, optimize=True)
+        out.append((f"page_{p:04d}.{ext}", buf.getvalue()))
+
+    doc.close()
+    return out
+
+
+def images_to_pdf(
+    images: list[tuple[str, bytes]],
+    page_size: str = "auto",
+) -> bytes:
+    """
+    Convert images to a PDF.
+    page_size: "auto" (match image), "a4", or "letter".
+    """
+    if not images:
+        raise PDFOpError("No images provided.")
+
+    doc = fitz.open()
+
+    for name, img_bytes in images:
+        # Open image to get dimensions
+        pil_img = Image.open(io.BytesIO(img_bytes))
+        img_w, img_h = pil_img.size
+        pil_img.close()
+
+        if page_size == "auto":
+            # Page matches image size (pixels -> points at 72 dpi)
+            page_w = img_w * 72 / 96  # assume 96 dpi screen
+            page_h = img_h * 72 / 96
+        elif page_size.lower() == "a4":
+            page_w, page_h = fitz.paper_size("a4")
+        elif page_size.lower() == "letter":
+            page_w, page_h = fitz.paper_size("letter")
+        else:
+            raise PDFOpError(f"Unknown page size: {page_size}")
+
+        page = doc.new_page(width=page_w, height=page_h)
+
+        if page_size == "auto":
+            rect = fitz.Rect(0, 0, page_w, page_h)
+        else:
+            # Center image, scale to fit preserving aspect ratio
+            margin = 36
+            avail_w = page_w - 2 * margin
+            avail_h = page_h - 2 * margin
+            scale = min(avail_w / (img_w * 72 / 96), avail_h / (img_h * 72 / 96), 1.0)
+            scaled_w = img_w * 72 / 96 * scale
+            scaled_h = img_h * 72 / 96 * scale
+            x0 = (page_w - scaled_w) / 2
+            y0 = (page_h - scaled_h) / 2
+            rect = fitz.Rect(x0, y0, x0 + scaled_w, y0 + scaled_h)
+
+        page.insert_image(rect, stream=img_bytes)
+
+    out_bytes = doc.tobytes()
+    doc.close()
+    return out_bytes
+
+
+def extract_text(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    pages: list[int] | None = None,
+) -> list[tuple[int, str]]:
+    """
+    Extract text from PDF pages.
+    pages: 1-based list; None = all pages.
+    Returns list of (page_1based, text) pairs.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    if pages is not None:
+        for p in pages:
+            if p < 1 or p > n:
+                doc.close()
+                raise PDFOpError(f"Page {p} out of range (1..{n})")
+        target = pages
+    else:
+        target = list(range(1, n + 1))
+
+    out: list[tuple[int, str]] = []
+    for p in target:
+        page = doc[p - 1]
+        text = page.get_text("text")
+        out.append((p, text))
+
+    doc.close()
+    return out
+
+
+def insert_pages(
+    pdf_bytes: bytes,
+    insert_after: int,
+    source_bytes: bytes | None = None,
+    source_pages: list[int] | None = None,
+    count: int = 1,
+    password: str | None = None,
+    source_password: str | None = None,
+) -> bytes:
+    """
+    Insert pages into a PDF.
+    insert_after: 0 = before first page.
+    source_bytes=None: insert blank pages (count determines how many).
+    source_bytes provided: insert pages from source PDF (source_pages 1-based, None=all).
+    """
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    n = len(reader.pages)
+
+    if insert_after < 0 or insert_after > n:
+        raise PDFOpError(f"Insert position must be 0..{n} (got {insert_after})")
+
+    writer = PdfWriter()
+
+    # Add pages before insertion point
+    for i in range(insert_after):
+        writer.add_page(reader.pages[i])
+
+    if source_bytes is None:
+        # Insert blank pages
+        first_page = reader.pages[0]
+        w = first_page.mediabox.width
+        h = first_page.mediabox.height
+        for _ in range(count):
+            writer.add_blank_page(width=w, height=h)
+    else:
+        # Insert from source PDF
+        src_reader = _read_pdf_bytes(source_bytes, password=source_password)
+        sn = len(src_reader.pages)
+        if source_pages is not None:
+            for p in source_pages:
+                if p < 1 or p > sn:
+                    raise PDFOpError(f"Source page {p} out of range (1..{sn})")
+            targets = source_pages
+        else:
+            targets = list(range(1, sn + 1))
+        for p in targets:
+            writer.add_page(src_reader.pages[p - 1])
+
+    # Add remaining pages after insertion point
+    for i in range(insert_after, n):
+        writer.add_page(reader.pages[i])
+
+    return _writer_to_bytes(writer)
+
+
+def add_page_numbers(
+    pdf_bytes: bytes,
+    position: str = "bottom-center",
+    format_str: str = "Page {n} of {total}",
+    font_size: int = 10,
+    margin: float = 36,
+    start_num: int = 1,
+    password: str | None = None,
+) -> bytes:
+    """
+    Add page numbers to every page.
+    position: bottom-center, bottom-left, bottom-right, top-center, top-left, top-right.
+    format_str: uses {n} for current page number, {total} for total pages.
+    """
+    valid_positions = {
+        "bottom-center", "bottom-left", "bottom-right",
+        "top-center", "top-left", "top-right",
+    }
+    if position not in valid_positions:
+        raise PDFOpError(f"Invalid position: {position}. Use one of {valid_positions}")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    total = len(doc)
+    for i in range(total):
+        page = doc[i]
+        rect = page.rect
+        num = start_num + i
+        text = format_str.replace("{n}", str(num)).replace("{total}", str(total))
+
+        text_len = fitz.get_text_length(text, fontsize=font_size)
+
+        # Calculate position
+        vert, horiz = position.split("-")
+        if vert == "bottom":
+            y = rect.height - margin
+        else:
+            y = margin + font_size
+
+        if horiz == "left":
+            x = margin
+        elif horiz == "right":
+            x = rect.width - margin - text_len
+        else:  # center
+            x = (rect.width - text_len) / 2
+
+        shape = page.new_shape()
+        shape.insert_text((x, y), text, fontsize=font_size)
+        shape.commit()
+
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
 def list_form_fields(pdf_bytes: bytes, password: str | None = None) -> dict[str, str]:
     reader = _read_pdf_bytes(pdf_bytes, password=password)
     fields = reader.get_fields() or {}
@@ -452,61 +711,6 @@ def list_form_fields(pdf_bytes: bytes, password: str | None = None) -> dict[str,
         val = meta.get("/V")
         out[str(name)] = "" if val is None else str(val)
     return out
-
-
-def fill_form_fields(
-    pdf_bytes: bytes,
-    values: dict[str, str],
-    password: str | None = None,
-    flatten: bool = False,
-) -> bytes:
-    reader = _read_pdf_bytes(pdf_bytes, password=password)
-    writer = PdfWriter()
-    writer.append(reader)
-
-    # Fill values
-    # Note: update_page_form_field_values expects actual page objects
-    for page in writer.pages:
-        writer.update_page_form_field_values(page, values)
-
-    if flatten:
-        # Best-effort flatten: render the filled PDF and rebuild pages.
-        # This works even when "true flatten" isn't supported by the viewer.
-        filled_bytes = _writer_to_bytes(writer)
-        return flatten_pdf(filled_bytes)
-
-    return _writer_to_bytes(writer)
-
-
-def flatten_pdf(pdf_bytes: bytes, password: str | None = None) -> bytes:
-    """
-    Flatten by rasterizing each page to an image and re-embedding as PDF.
-    Tradeoff: text/selectability is lost unless OCR is applied after flattening.
-    """
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-    if doc.is_encrypted:
-        if not password:
-            raise PDFOpError("PDF is encrypted. Provide a password.")
-        if not doc.authenticate(password):
-            raise PDFOpError("Incorrect password for encrypted PDF.")
-
-    out = fitz.open()
-    for i in range(len(doc)):
-        page = doc[i]
-        pix = page.get_pixmap(dpi=200, alpha=False)
-        img = fitz.Pixmap(pix)
-
-        # Create a new PDF page and insert the image full-bleed
-        rect = fitz.Rect(0, 0, pix.width, pix.height)
-        new_page = out.new_page(width=rect.width, height=rect.height)
-        new_page.insert_image(rect, pixmap=img)
-
-    result = out.tobytes()
-    out.close()
-    doc.close()
-    return result
-
-from pypdf import PdfReader, PdfWriter
 
 
 def fill_form_fields(

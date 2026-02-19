@@ -1,7 +1,7 @@
 [project]
 name = "pdf-manager"
 version = "0.1.0"
-description = "Add your description here"
+description = "Local-first Streamlit PDF toolkit — merge, split, OCR, forms, watermark, encrypt & more"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
