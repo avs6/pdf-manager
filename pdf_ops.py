@@ -1926,3 +1926,193 @@ def reverse_pages(
         writer.add_page(reader.pages[i])
 
     return _writer_to_bytes(writer)
+
+
+def detect_text_layer(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> list[tuple[int, bool]]:
+    """
+    Check each page for a text layer.
+    Returns [(page_1based, has_text)] where has_text = len(text.strip()) > 10.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    results: list[tuple[int, bool]] = []
+    for i in range(len(doc)):
+        page = doc[i]
+        text = page.get_text("text")
+        results.append((i + 1, len(text.strip()) > 10))
+
+    doc.close()
+    return results
+
+
+def ocr_extract_text(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    lang: str = "eng",
+    dpi: int = 300,
+    deskew: bool = False,
+) -> str:
+    """
+    OCR each page and return concatenated plain text.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    all_text: list[str] = []
+    for i in range(len(doc)):
+        page = doc[i]
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+        if deskew:
+            try:
+                osd = pytesseract.image_to_osd(img)
+                angle = 0
+                for line in osd.splitlines():
+                    if "Rotate:" in line:
+                        angle = int(line.split(":")[1].strip())
+                        break
+                if angle:
+                    img = img.rotate(-angle, expand=True, fillcolor=(255, 255, 255))
+            except Exception:
+                pass
+
+        text = pytesseract.image_to_string(img, lang=lang)
+        all_text.append(f"--- Page {i + 1} ---\n{text}")
+
+    doc.close()
+    return "\n\n".join(all_text)
+
+
+def ocr_to_hocr(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    lang: str = "eng",
+    dpi: int = 300,
+    deskew: bool = False,
+) -> bytes:
+    """
+    OCR each page and return concatenated HOCR (HTML) output.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    hocr_parts: list[bytes] = []
+    for i in range(len(doc)):
+        page = doc[i]
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+        if deskew:
+            try:
+                osd = pytesseract.image_to_osd(img)
+                angle = 0
+                for line in osd.splitlines():
+                    if "Rotate:" in line:
+                        angle = int(line.split(":")[1].strip())
+                        break
+                if angle:
+                    img = img.rotate(-angle, expand=True, fillcolor=(255, 255, 255))
+            except Exception:
+                pass
+
+        hocr = pytesseract.image_to_pdf_or_hocr(img, extension="hocr", lang=lang)
+        hocr_parts.append(hocr)
+
+    doc.close()
+    return b"\n<!-- page break -->\n".join(hocr_parts)
+
+
+def url_to_pdf(url: str) -> bytes:
+    """
+    Fetch HTML from a URL and convert to PDF using PyMuPDF.
+    """
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            html_bytes = resp.read()
+    except Exception as e:
+        raise PDFOpError(f"Failed to fetch URL: {e}") from e
+
+    try:
+        doc = fitz.open(stream=html_bytes, filetype="html")
+        pdf_bytes = doc.convert_to_pdf()
+        doc.close()
+        return pdf_bytes
+    except Exception as e:
+        raise PDFOpError(f"Failed to convert HTML to PDF: {e}") from e
+
+
+def flatten_selective(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> bytes:
+    """
+    Selectively flatten: rasterize only pages that have form fields or annotations,
+    keep other pages as vector.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    # Identify pages with annotations/widgets
+    pages_to_rasterize: set[int] = set()
+    for i in range(len(doc)):
+        page = doc[i]
+        annots = list(page.annots()) if page.annots() else []
+        widgets = list(page.widgets()) if page.widgets() else []
+        if annots or widgets:
+            pages_to_rasterize.add(i)
+
+    if not pages_to_rasterize:
+        # No pages need rasterization, just do a standard flatten
+        out = doc.tobytes()
+        doc.close()
+        return out
+
+    new_doc = fitz.open()
+    for i in range(len(doc)):
+        if i in pages_to_rasterize:
+            # Rasterize this page
+            page = doc[i]
+            pix = page.get_pixmap(dpi=150, alpha=False)
+            img_bytes = pix.tobytes("png")
+            new_page = new_doc.new_page(width=page.rect.width, height=page.rect.height)
+            new_page.insert_image(new_page.rect, stream=img_bytes)
+        else:
+            # Copy page as-is
+            new_doc.insert_pdf(doc, from_page=i, to_page=i)
+
+    out = new_doc.tobytes()
+    new_doc.close()
+    doc.close()
+    return out

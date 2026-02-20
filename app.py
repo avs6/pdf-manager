@@ -27,6 +27,7 @@ from pdf_ops import (
     crop_pages,
     decrypt_pdf,
     delete_pages,
+    detect_text_layer,
     diff_pdfs,
     docx_to_pdf,
     encrypt_pdf,
@@ -35,6 +36,7 @@ from pdf_ops import (
     extract_text,
     fill_form_fields,
     flatten_pdf,
+    flatten_selective,
     get_bookmarks,
     get_metadata,
     images_to_pdf,
@@ -43,6 +45,8 @@ from pdf_ops import (
     list_form_fields,
     merge_pdfs,
     nup_pages,
+    ocr_extract_text,
+    ocr_to_hocr,
     ocr_to_searchable_pdf,
     page_count,
     pdf_to_docx,
@@ -62,6 +66,7 @@ from pdf_ops import (
     split_all_pages,
     split_by_bookmarks,
     split_by_ranges,
+    url_to_pdf,
     watermark_pdf,
 )
 
@@ -116,6 +121,7 @@ TOOL_GROUPS = {
     "Convert & Documents": {
         "🖼️ PDF → Images": "pdf2img",
         "📄 Images → PDF": "img2pdf",
+        "🌐 URL → PDF": "url2pdf",
         "🔄 Convert Hub": "convert",
         "📝 DOCX → PDF": "docx2pdf",
         "📊 PPTX → PDF": "pptx2pdf",
@@ -1423,20 +1429,74 @@ def render_ocr() -> None:
     base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="ocr_pw")
 
-    lang = st.text_input("Tesseract language(s)", value="eng")
-    dpi = st.slider("OCR DPI", 150, 400, 300, 50)
-
-    if st.button("Run OCR", type="primary"):
+    # ── Text layer detection ──
+    if st.button("Check text layer", key="ocr_check_text"):
         try:
-            with st.spinner("Running OCR... this may take a while for large documents."):
-                result = ocr_to_searchable_pdf(base_bytes, password=pw or None, lang=lang, dpi=int(dpi))
-            st.success("OCR complete.")
-            st.download_button(
-                "Download searchable PDF",
-                data=result,
-                file_name=f"{base_name}_ocr.pdf",
-                mime="application/pdf",
-            )
+            with st.spinner("Checking text layer..."):
+                layer_info = detect_text_layer(base_bytes, password=pw or None)
+            pages_with_text = sum(1 for _, has in layer_info if has)
+            total = len(layer_info)
+            if pages_with_text == 0:
+                st.warning("This PDF appears to have no text layer — OCR recommended.")
+            elif pages_with_text == total:
+                st.info(f"This PDF already has text on all {total} page(s).")
+            else:
+                st.info(f"Text found on {pages_with_text} of {total} page(s). Pages without text may benefit from OCR.")
+            with st.expander("Per-page details"):
+                for pno, has in layer_info:
+                    status = "Has text" if has else "No text"
+                    st.caption(f"Page {pno}: {status}")
+        except Exception as e:
+            st.error(str(e))
+
+    st.divider()
+
+    lang = st.text_input("Tesseract language(s)", value="eng", key="ocr_lang")
+    dpi = st.slider("OCR DPI", 150, 400, 300, 50, key="ocr_dpi")
+
+    # ── Output mode ──
+    ocr_mode = st.selectbox(
+        "Output mode",
+        ["Searchable PDF", "Text only (.txt)", "HOCR (.html)"],
+        key="ocr_mode",
+    )
+
+    # ── Deskew ──
+    deskew = st.checkbox("Deskew before OCR (attempt to correct page rotation)", value=False, key="ocr_deskew")
+
+    if st.button("Run OCR", type="primary", key="ocr_run_btn"):
+        try:
+            if ocr_mode == "Searchable PDF":
+                with st.spinner("Running OCR... this may take a while for large documents."):
+                    result = ocr_to_searchable_pdf(base_bytes, password=pw or None, lang=lang, dpi=int(dpi))
+                st.success("OCR complete.")
+                st.download_button(
+                    "Download searchable PDF",
+                    data=result,
+                    file_name=f"{base_name}_ocr.pdf",
+                    mime="application/pdf",
+                )
+            elif ocr_mode == "Text only (.txt)":
+                with st.spinner("Running OCR (text extraction)..."):
+                    text = ocr_extract_text(base_bytes, password=pw or None, lang=lang, dpi=int(dpi), deskew=deskew)
+                st.success("OCR text extraction complete.")
+                st.text_area("Extracted text", value=text, height=300, key="ocr_text_result")
+                st.download_button(
+                    "Download as .txt",
+                    data=text.encode("utf-8"),
+                    file_name=f"{base_name}_ocr.txt",
+                    mime="text/plain",
+                )
+            else:  # HOCR
+                with st.spinner("Running OCR (HOCR)..."):
+                    hocr_bytes = ocr_to_hocr(base_bytes, password=pw or None, lang=lang, dpi=int(dpi), deskew=deskew)
+                st.success("OCR HOCR extraction complete.")
+                st.download_button(
+                    "Download HOCR (.html)",
+                    data=hocr_bytes,
+                    file_name=f"{base_name}_ocr.html",
+                    mime="text/html",
+                )
         except Exception as e:
             st.error(str(e))
             st.info("Tip: ensure Tesseract is installed and on PATH (or configured).")
@@ -1484,6 +1544,8 @@ def render_redact() -> None:
 
 # ── Tool: Forms ──────────────────────────────────────────────────────────────
 def render_forms() -> None:
+    import csv as _csv
+
     pdf_map, pdf_names = _get_pdfs()
 
     st.subheader("Forms: fill + flatten")
@@ -1504,9 +1566,15 @@ def render_forms() -> None:
 
     fields = st.session_state.get(form_fields_key, {})
     if fields:
+        # ── Field search / filter ──
+        field_filter = st.text_input("Filter fields by name", value="", key="form_filter")
+
         st.caption("Edit values below, then Fill or Fill+Flatten.")
         edited: Dict[str, str] = {}
         for k, v in fields.items():
+            if field_filter and field_filter.lower() not in k.lower():
+                edited[k] = v  # keep original value for hidden fields
+                continue
             edited[k] = st.text_input(k, value=v, key=f"ff_{k}")
 
         flatten = st.checkbox("Flatten after filling (removes form interactivity)", value=False)
@@ -1524,6 +1592,45 @@ def render_forms() -> None:
                 )
             except Exception as e:
                 st.error(str(e))
+
+        # ── Batch fill from CSV ──
+        st.divider()
+        st.markdown("### Batch fill from CSV")
+        st.caption("Upload a CSV where each column header matches a form field name. Each row produces one filled PDF.")
+
+        csv_file = st.file_uploader("Upload CSV", type=["csv"], key="form_csv_upload")
+        if csv_file is not None:
+            try:
+                csv_text = csv_file.getvalue().decode("utf-8")
+                reader = _csv.DictReader(io.StringIO(csv_text))
+                rows = list(reader)
+                if not rows:
+                    st.warning("CSV is empty.")
+                else:
+                    st.caption(f"Found {len(rows)} row(s). Preview (first 3):")
+                    import json as _json
+                    for i, row in enumerate(rows[:3]):
+                        st.json(dict(row))
+
+                    if st.button("Fill all rows", type="primary", key="form_csv_fill"):
+                        results: list[tuple[str, bytes]] = []
+                        progress = st.progress(0, text="Filling forms...")
+                        for idx, row in enumerate(rows):
+                            progress.progress(idx / len(rows), text=f"Filling row {idx + 1}/{len(rows)}...")
+                            values = {k: str(v) for k, v in row.items() if k in fields}
+                            filled = fill_form_fields(base_bytes, values, password=pw or None, flatten=flatten)
+                            results.append((f"filled_{idx + 1:04d}.pdf", filled))
+                        progress.progress(1.0, text="Done!")
+                        st.success(f"Filled {len(results)} PDF(s).")
+                        z = to_zip_bytes(results)
+                        st.download_button(
+                            "Download all as ZIP",
+                            data=z,
+                            file_name=f"{base_name}_batch_filled.zip",
+                            mime="application/zip",
+                        )
+            except Exception as e:
+                st.error(f"CSV error: {e}")
 
 
 # ── Tool: Bookmarks ──────────────────────────────────────────────────────────
@@ -2085,10 +2192,21 @@ def render_flatten() -> None:
     base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="flatten_pw")
 
+    flatten_mode = st.radio(
+        "Flatten mode",
+        ["Flatten all (full flatten)", "Selective (rasterize only pages with form fields/annotations)"],
+        horizontal=True,
+        key="flatten_mode",
+    )
+
     if st.button("Flatten PDF", type="primary", key="flatten_btn"):
         try:
-            with st.spinner("Flattening PDF..."):
-                result = flatten_pdf(base_bytes, password=pw or None)
+            if "Selective" in flatten_mode:
+                with st.spinner("Selectively flattening PDF..."):
+                    result = flatten_selective(base_bytes, password=pw or None)
+            else:
+                with st.spinner("Flattening PDF..."):
+                    result = flatten_pdf(base_bytes, password=pw or None)
             st.success(f"Flattened - {bytes_size(len(result))}")
             st.download_button(
                 "Download flattened PDF",
@@ -2972,6 +3090,35 @@ def render_bundle() -> None:
         )
 
 
+# ── Tool: URL to PDF ──────────────────────────────────────────────────────────
+def render_url2pdf() -> None:
+    st.subheader("URL to PDF")
+    st.write("Fetch a webpage and convert it to PDF.")
+
+    url = st.text_input("Enter URL", value="", placeholder="https://example.com", key="url2pdf_url")
+
+    if st.button("Convert to PDF", type="primary", key="url2pdf_btn"):
+        if not url.strip():
+            st.warning("Please enter a URL.")
+        else:
+            try:
+                with st.spinner("Fetching URL and converting to PDF..."):
+                    result = url_to_pdf(url.strip())
+                st.success(f"Converted - {bytes_size(len(result))}")
+                # Derive filename from URL
+                from urllib.parse import urlparse
+                parsed = urlparse(url.strip())
+                safe_name = parsed.netloc.replace(".", "_") or "webpage"
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{safe_name}.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -2998,6 +3145,7 @@ _TOOL_RENDERERS = {
     "extractimg": render_extractimg,
     "pdf2img": render_pdf2img,
     "img2pdf": render_img2pdf,
+    "url2pdf": render_url2pdf,
     "convert": render_convert_hub,
     "docx2pdf": render_docx2pdf,
     "pptx2pdf": render_pptx2pdf,
