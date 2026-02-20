@@ -96,21 +96,12 @@ TOOL_GROUPS = {
     },
     "Page Tools": {
         "📄 Edit Pages": "edit",
-        "🔲 Crop": "crop",
-        "📐 Resize": "resize",
+        "📐 Page Format": "pagefmt",
         "📑 Extract Pages": "extract",
-        "🔢 Page Numbers": "pagenum",
-        "📝 Header / Footer": "headfoot",
-        "🔃 Reverse Pages": "reverse",
-        "🖼️ Thumbnails": "pages",
-    },
-    "Layout": {
-        "📰 N-up (Multi-page)": "nup",
-        "📖 Booklet": "booklet",
+        "📰 Layout": "layout",
     },
     "Content": {
-        "📝 Extract Text": "text",
-        "🔍 OCR": "ocr",
+        "📝 Text & OCR": "textocr",
         "🔎 Search": "search",
         "██ Redact": "redact",
         "📋 Forms": "forms",
@@ -118,35 +109,18 @@ TOOL_GROUPS = {
         "💧 Watermark / Stamp": "watermark",
         "🖼️ Extract Images": "extractimg",
     },
-    "Convert & Documents": {
-        "🖼️ PDF → Images": "pdf2img",
-        "📄 Images → PDF": "img2pdf",
-        "🌐 URL → PDF": "url2pdf",
+    "Convert": {
         "🔄 Convert Hub": "convert",
-        "📝 DOCX → PDF": "docx2pdf",
-        "📊 PPTX → PDF": "pptx2pdf",
-        "📄 PDF → DOCX": "pdf2docx",
-        "📊 PDF → PPTX": "pdf2pptx",
     },
-    "Review": {
+    "Review & Security": {
         "📊 Diff / Compare": "diff",
         "📋 Audit Report": "audit",
+        "🔒 Security Hub": "securityhub",
     },
-    "Security & Cleanup": {
-        "🔒 Encrypt / Decrypt": "security",
-        "🧹 Sanitize": "sanitize",
-        "📋 Flatten": "flatten",
-        "📊 Metadata": "meta",
-        "⚡ Optimize": "opt",
-    },
-    "Automation": {
+    "Automation & Files": {
         "⚙️ Batch Operations": "batch",
         "🔗 Pipeline Builder": "pipeline",
-    },
-    "Files & History": {
-        "📂 Folder Import": "folder",
-        "📦 Download Bundle": "bundle",
-        "🕓 History": "history",
+        "📂 Files & History": "fileshub",
     },
 }
 
@@ -807,15 +781,84 @@ def render_home() -> None:
         remaining = len(thumbs) - show_count
 
         st.caption(f"**{name}** — {len(thumbs)} page(s)")
+        selected_pages: List[int] = []
         cols = st.columns(5)
         for tidx, (pno, png) in enumerate(show):
             with cols[tidx % 5]:
                 st.image(png, caption=f"Page {pno}", use_container_width=True)
+                if st.checkbox(f"Select {pno}", key=f"home_sel_{name}_{pno}"):
+                    selected_pages.append(pno)
+
+        # Also check pages beyond current view that were previously selected
+        for pno, _png in thumbs:
+            if pno not in [p for p, _ in show]:
+                if st.session_state.get(f"home_sel_{name}_{pno}", False):
+                    selected_pages.append(pno)
 
         if remaining > 0:
             if st.button(f"Load more ({remaining} remaining)", key=f"home_loadmore_{name}"):
                 st.session_state[show_key] = show_count + _AUTO_THUMB_STEP
                 st.rerun()
+
+        # Quick actions bar
+        if selected_pages:
+            st.write(f"**Selected:** {selected_pages}")
+        qa1, qa2, qa3, qa4, qa5 = st.columns(5)
+        raw_for_actions = raw
+        with qa1:
+            if st.button("Rotate 90°", key=f"home_rot90_{name}", use_container_width=True):
+                try:
+                    result = rotate_pages(raw_for_actions, 90, pages_1based=selected_pages or None)
+                    st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_rotated90.pdf")
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+        with qa2:
+            if st.button("Rotate 180°", key=f"home_rot180_{name}", use_container_width=True):
+                try:
+                    result = rotate_pages(raw_for_actions, 180, pages_1based=selected_pages or None)
+                    st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_rotated180.pdf")
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+        with qa3:
+            if st.button("Delete selected", key=f"home_del_{name}", use_container_width=True, disabled=not selected_pages):
+                try:
+                    result = delete_pages(raw_for_actions, selected_pages)
+                    st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_deleted.pdf")
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+        with qa4:
+            if st.button("Extract selected", key=f"home_ext_{name}", use_container_width=True, disabled=not selected_pages):
+                try:
+                    result = extract_pages(raw_for_actions, selected_pages)
+                    st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_extracted.pdf")
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+        with qa5:
+            if st.button("Insert blank after", key=f"home_ins_{name}", use_container_width=True, disabled=not selected_pages):
+                try:
+                    last_sel = max(selected_pages)
+                    result = insert_pages(raw_for_actions, insert_after=last_sel, count=1)
+                    st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_inserted.pdf")
+                    st.rerun()
+                except Exception as e:
+                    st.error(str(e))
+
+        # Show download button for quick action result
+        qa_result = st.session_state.get(f"home_qa_result_{name}")
+        if qa_result:
+            res_data, res_fname = qa_result
+            st.success(f"Result ready — {bytes_size(len(res_data))}")
+            st.download_button(
+                "Download result",
+                data=res_data,
+                file_name=res_fname,
+                mime="application/pdf",
+                key=f"home_qa_dl_{name}",
+            )
 
 
 # ── Tool rendering helpers ────────────────────────────────────────────────────
@@ -1160,6 +1203,25 @@ def render_edit() -> None:
                 )
             except Exception as e:
                 st.error(str(e))
+
+    st.divider()
+    st.markdown("### Reverse page order")
+    st.write("Reverse the order of all pages in this PDF.")
+    if st.button("Reverse page order", type="primary", key="edit_reverse_btn"):
+        try:
+            with st.spinner("Reversing page order..."):
+                result = reverse_pages(base_bytes, password=pw or None)
+            st.success(f"Reversed - {bytes_size(len(result))}")
+            _record_history("Reverse", base_name, result)
+            st.download_button(
+                "Download reversed PDF",
+                data=result,
+                file_name=f"{base_name}_reversed.pdf",
+                mime="application/pdf",
+                key="edit_reverse_dl",
+            )
+        except Exception as e:
+            st.error(str(e))
 
 
 # ── Tool: Crop ────────────────────────────────────────────────────────────────
@@ -2708,11 +2770,12 @@ def render_audit() -> None:
 # ── Tool: Convert Hub ─────────────────────────────────────────────────────────
 def render_convert_hub() -> None:
     st.subheader("Convert Hub")
-    st.write("Convert between PDF and document formats.")
+    st.write("Convert between PDF and other formats.")
 
     direction = st.radio(
         "Conversion direction",
-        ["DOCX → PDF", "PPTX → PDF", "PDF → DOCX", "PDF → PPTX"],
+        ["DOCX → PDF", "PPTX → PDF", "PDF → DOCX", "PDF → PPTX",
+         "PDF → Images", "Images → PDF", "URL → PDF"],
         horizontal=True,
         key="convert_hub_dir",
     )
@@ -2725,6 +2788,12 @@ def render_convert_hub() -> None:
         render_pdf2docx()
     elif direction == "PDF → PPTX":
         render_pdf2pptx()
+    elif direction == "PDF → Images":
+        render_pdf2img()
+    elif direction == "Images → PDF":
+        render_img2pdf()
+    elif direction == "URL → PDF":
+        render_url2pdf()
 
 
 # ── Tool: DOCX to PDF ────────────────────────────────────────────────────────
@@ -3119,6 +3188,90 @@ def render_url2pdf() -> None:
                 st.error(str(e))
 
 
+# ── Hub render functions (consolidate sidebar) ────────────────────────────────
+
+def render_pagefmt() -> None:
+    st.subheader("Page Format")
+    mode = st.radio(
+        "Choose a page format tool",
+        ["Crop", "Resize", "Page Numbers", "Header / Footer"],
+        horizontal=True,
+        key="pagefmt_mode",
+    )
+    if mode == "Crop":
+        render_crop()
+    elif mode == "Resize":
+        render_resize()
+    elif mode == "Page Numbers":
+        render_pagenum()
+    elif mode == "Header / Footer":
+        render_headfoot()
+
+
+def render_layout_hub() -> None:
+    st.subheader("Layout")
+    mode = st.radio(
+        "Choose a layout tool",
+        ["N-up (Multi-page)", "Booklet"],
+        horizontal=True,
+        key="layout_hub_mode",
+    )
+    if mode == "N-up (Multi-page)":
+        render_nup()
+    elif mode == "Booklet":
+        render_booklet()
+
+
+def render_textocr() -> None:
+    st.subheader("Text & OCR")
+    mode = st.radio(
+        "Choose a text tool",
+        ["Extract Text", "OCR"],
+        horizontal=True,
+        key="textocr_mode",
+    )
+    if mode == "Extract Text":
+        render_text()
+    elif mode == "OCR":
+        render_ocr()
+
+
+def render_securityhub() -> None:
+    st.subheader("Security Hub")
+    mode = st.radio(
+        "Choose a security tool",
+        ["Encrypt / Decrypt", "Sanitize", "Flatten", "Metadata", "Optimize"],
+        horizontal=True,
+        key="securityhub_mode",
+    )
+    if mode == "Encrypt / Decrypt":
+        render_security()
+    elif mode == "Sanitize":
+        render_sanitize()
+    elif mode == "Flatten":
+        render_flatten()
+    elif mode == "Metadata":
+        render_meta()
+    elif mode == "Optimize":
+        render_opt()
+
+
+def render_fileshub() -> None:
+    st.subheader("Files & History")
+    mode = st.radio(
+        "Choose a tool",
+        ["Folder Import", "Download Bundle", "History"],
+        horizontal=True,
+        key="fileshub_mode",
+    )
+    if mode == "Folder Import":
+        render_folder()
+    elif mode == "Download Bundle":
+        render_bundle()
+    elif mode == "History":
+        render_history()
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -3163,6 +3316,12 @@ _TOOL_RENDERERS = {
     "folder": render_folder,
     "bundle": render_bundle,
     "history": render_history,
+    # Hub entries (consolidated sidebar)
+    "pagefmt": render_pagefmt,
+    "layout": render_layout_hub,
+    "textocr": render_textocr,
+    "securityhub": render_securityhub,
+    "fileshub": render_fileshub,
 }
 
 renderer = _TOOL_RENDERERS.get(active_tool, render_home)
