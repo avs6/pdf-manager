@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 import io
+import json
+import os
+import datetime
 import zipfile
 from typing import Dict, List, Tuple
 
 import streamlit as st
+
+try:
+    from streamlit_sortables import sort_items
+    _HAS_SORTABLES = True
+except ImportError:
+    _HAS_SORTABLES = False
 
 from pdf_ops import (
     PDFOpError,
@@ -56,9 +65,22 @@ from pdf_ops import (
     watermark_pdf,
 )
 
-_VERSION = "0.5.0"
+_VERSION = "0.6.0"
 
 st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4")
+
+# ── Pipeline operation definitions ────────────────────────────────────────────
+PIPELINE_OPS = {
+    "optimize":      {"label": "Optimize",          "config_fields": []},
+    "page_numbers":  {"label": "Add Page Numbers",  "config_fields": ["position", "format_str", "font_size"]},
+    "header_footer": {"label": "Add Header/Footer", "config_fields": ["header_text", "footer_text", "font_size"]},
+    "rotate":        {"label": "Rotate",            "config_fields": ["rotation"]},
+    "watermark":     {"label": "Watermark (Text)",  "config_fields": ["text", "font_size", "opacity"]},
+    "resize":        {"label": "Resize",            "config_fields": ["target_size", "mode"]},
+    "flatten":       {"label": "Flatten",           "config_fields": []},
+    "reverse":       {"label": "Reverse Pages",     "config_fields": []},
+    "ocr":           {"label": "OCR",               "config_fields": ["lang", "dpi"]},
+}
 
 # ── Tool group definitions ────────────────────────────────────────────────────
 TOOL_GROUPS = {
@@ -113,6 +135,12 @@ TOOL_GROUPS = {
     },
     "Automation": {
         "⚙️ Batch Operations": "batch",
+        "🔗 Pipeline Builder": "pipeline",
+    },
+    "Files & History": {
+        "📂 Folder Import": "folder",
+        "📦 Download Bundle": "bundle",
+        "🕓 History": "history",
     },
 }
 
@@ -456,13 +484,163 @@ def bytes_size(n: int) -> str:
     return f"{x:.1f} TB"
 
 
+# ── Template persistence helpers ──────────────────────────────────────────────
+_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pipeline_templates.json")
+
+
+def _load_templates_from_disk() -> dict:
+    try:
+        with open(_TEMPLATES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _save_templates_to_disk() -> None:
+    try:
+        with open(_TEMPLATES_FILE, "w", encoding="utf-8") as f:
+            json.dump(st.session_state.get("pipeline_templates", {}), f, indent=2)
+    except Exception:
+        pass
+
+
 # ── Session state defaults ────────────────────────────────────────────────────
 if "active_tool" not in st.session_state:
     st.session_state["active_tool"] = "home"
+if "pipeline_steps" not in st.session_state:
+    st.session_state["pipeline_steps"] = []
+if "pipeline_templates" not in st.session_state:
+    defaults = {
+        "Office Standard": [
+            {"op": "optimize", "config": {}},
+            {"op": "page_numbers", "config": {"position": "bottom-center", "format_str": "Page {n} of {total}", "font_size": 10}},
+        ],
+        "Confidential": [
+            {"op": "watermark", "config": {"text": "CONFIDENTIAL", "font_size": 48, "opacity": 0.3}},
+            {"op": "flatten", "config": {}},
+        ],
+    }
+    disk = _load_templates_from_disk()
+    defaults.update(disk)
+    st.session_state["pipeline_templates"] = defaults
+if "pipeline_result" not in st.session_state:
+    st.session_state["pipeline_result"] = None
+if "op_history" not in st.session_state:
+    st.session_state["op_history"] = []
 
 
 def set_tool(key: str) -> None:
     st.session_state["active_tool"] = key
+
+
+# ── Pipeline & history helpers ────────────────────────────────────────────────
+
+def _record_history(operation_type: str, input_filename: str, output_bytes: bytes, display_name: str | None = None) -> None:
+    entry = {
+        "name": display_name or f"{operation_type} → {input_filename}",
+        "input_filename": input_filename,
+        "output_bytes": output_bytes,
+        "output_size": len(output_bytes),
+        "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        "operation_type": operation_type,
+    }
+    hist = st.session_state["op_history"]
+    hist.append(entry)
+    if len(hist) > 10:
+        st.session_state["op_history"] = hist[-10:]
+
+
+def _execute_pipeline(pdf_bytes: bytes, steps: list, progress_bar) -> bytes:
+    current = pdf_bytes
+    total = len(steps)
+    for i, step in enumerate(steps):
+        op = step["op"]
+        cfg = step.get("config", {})
+        progress_bar.progress((i) / total, text=f"Running step {i + 1}/{total}: {PIPELINE_OPS[op]['label']}...")
+
+        if op == "optimize":
+            current = compress_pdf_best_effort(current)
+        elif op == "page_numbers":
+            current = add_page_numbers(
+                current,
+                position=cfg.get("position", "bottom-center"),
+                format_str=cfg.get("format_str", "Page {n} of {total}"),
+                font_size=int(cfg.get("font_size", 10)),
+            )
+        elif op == "header_footer":
+            current = add_header_footer(
+                current,
+                header_text=cfg.get("header_text", ""),
+                footer_text=cfg.get("footer_text", ""),
+                font_size=int(cfg.get("font_size", 9)),
+            )
+        elif op == "rotate":
+            current = rotate_pages(current, int(cfg.get("rotation", 90)))
+        elif op == "watermark":
+            current = add_text_stamp(
+                current,
+                text=cfg.get("text", "WATERMARK"),
+                font_size=int(cfg.get("font_size", 48)),
+                opacity=float(cfg.get("opacity", 0.3)),
+            )
+        elif op == "resize":
+            current = resize_pages(
+                current,
+                target_size=cfg.get("target_size", "A4"),
+                mode=cfg.get("mode", "fit"),
+            )
+        elif op == "flatten":
+            current = flatten_pdf(current)
+        elif op == "reverse":
+            current = reverse_pages(current)
+        elif op == "ocr":
+            current = ocr_to_searchable_pdf(
+                current,
+                lang=cfg.get("lang", "eng"),
+                dpi=int(cfg.get("dpi", 300)),
+            )
+
+    progress_bar.progress(1.0, text="Pipeline complete!")
+    return current
+
+
+def _render_pipeline_step_config(idx: int, step: dict) -> None:
+    op = step["op"]
+    cfg = step.get("config", {})
+    fields = PIPELINE_OPS[op]["config_fields"]
+
+    if not fields:
+        st.caption("No configuration needed.")
+        return
+
+    if op == "page_numbers":
+        cfg["position"] = st.selectbox(
+            "Position", ["bottom-center", "bottom-left", "bottom-right", "top-center", "top-left", "top-right"],
+            index=["bottom-center", "bottom-left", "bottom-right", "top-center", "top-left", "top-right"].index(cfg.get("position", "bottom-center")),
+            key=f"pipe_pn_pos_{idx}",
+        )
+        cfg["format_str"] = st.text_input("Format", value=cfg.get("format_str", "Page {n} of {total}"), key=f"pipe_pn_fmt_{idx}")
+        cfg["font_size"] = st.number_input("Font size", min_value=6, max_value=48, value=int(cfg.get("font_size", 10)), key=f"pipe_pn_fs_{idx}")
+    elif op == "header_footer":
+        cfg["header_text"] = st.text_input("Header", value=cfg.get("header_text", ""), key=f"pipe_hf_h_{idx}")
+        cfg["footer_text"] = st.text_input("Footer", value=cfg.get("footer_text", ""), key=f"pipe_hf_f_{idx}")
+        cfg["font_size"] = st.number_input("Font size", min_value=6, max_value=48, value=int(cfg.get("font_size", 9)), key=f"pipe_hf_fs_{idx}")
+    elif op == "rotate":
+        cfg["rotation"] = st.selectbox("Degrees", [90, 180, 270], index=[90, 180, 270].index(int(cfg.get("rotation", 90))), key=f"pipe_rot_{idx}")
+    elif op == "watermark":
+        cfg["text"] = st.text_input("Text", value=cfg.get("text", "WATERMARK"), key=f"pipe_wm_t_{idx}")
+        cfg["font_size"] = st.number_input("Font size", min_value=6, max_value=120, value=int(cfg.get("font_size", 48)), key=f"pipe_wm_fs_{idx}")
+        cfg["opacity"] = st.slider("Opacity", 0.0, 1.0, float(cfg.get("opacity", 0.3)), key=f"pipe_wm_op_{idx}")
+    elif op == "resize":
+        sizes = ["A4", "Letter", "Legal", "A3", "A5"]
+        cfg["target_size"] = st.selectbox("Target size", sizes, index=sizes.index(cfg.get("target_size", "A4")) if cfg.get("target_size", "A4") in sizes else 0, key=f"pipe_rs_sz_{idx}")
+        modes = ["fit", "crop", "expand"]
+        cfg["mode"] = st.selectbox("Mode", modes, index=modes.index(cfg.get("mode", "fit")) if cfg.get("mode", "fit") in modes else 0, key=f"pipe_rs_md_{idx}")
+    elif op == "ocr":
+        cfg["lang"] = st.text_input("Language(s)", value=cfg.get("lang", "eng"), key=f"pipe_ocr_l_{idx}")
+        cfg["dpi"] = st.slider("DPI", 150, 400, int(cfg.get("dpi", 300)), 50, key=f"pipe_ocr_d_{idx}")
+
+    step["config"] = cfg
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
@@ -597,9 +775,9 @@ def render_home() -> None:
             </div>
             """, unsafe_allow_html=True)
 
-    # Auto-thumbnail grid
+    # Auto-thumbnail grid with "Load more"
     st.markdown("#### Page previews")
-    _AUTO_THUMB_CAP = 20
+    _AUTO_THUMB_STEP = 20
     for name, raw in pdf_list:
         cache_key = f"auto_thumbs::{name}"
         if cache_key not in st.session_state:
@@ -614,8 +792,13 @@ def render_home() -> None:
         if not thumbs:
             continue
 
-        show = thumbs[:_AUTO_THUMB_CAP]
-        remaining = len(thumbs) - _AUTO_THUMB_CAP
+        show_key = f"home_thumb_page_idx::{name}"
+        if show_key not in st.session_state:
+            st.session_state[show_key] = _AUTO_THUMB_STEP
+        show_count = st.session_state[show_key]
+
+        show = thumbs[:show_count]
+        remaining = len(thumbs) - show_count
 
         st.caption(f"**{name}** — {len(thumbs)} page(s)")
         cols = st.columns(5)
@@ -624,7 +807,9 @@ def render_home() -> None:
                 st.image(png, caption=f"Page {pno}", use_container_width=True)
 
         if remaining > 0:
-            st.caption(f"+{remaining} more page(s) not shown")
+            if st.button(f"Load more ({remaining} remaining)", key=f"home_loadmore_{name}"):
+                st.session_state[show_key] = show_count + _AUTO_THUMB_STEP
+                st.rerun()
 
 
 # ── Tool rendering helpers ────────────────────────────────────────────────────
@@ -840,6 +1025,7 @@ def render_edit() -> None:
                     raise PDFOpError("No pages selected for deletion.")
                 result = delete_pages(base_bytes, pages, password=pw or None)
             st.success(f"Deleted {len(pages)} page(s) - {bytes_size(len(result))}")
+            _record_history("Delete pages", base_name, result)
             st.download_button(
                 "Download PDF",
                 data=result,
@@ -851,6 +1037,31 @@ def render_edit() -> None:
 
     st.divider()
     st.markdown("### Reorder pages")
+
+    # Drag-and-drop reorder (if streamlit-sortables available)
+    if _HAS_SORTABLES and n_pages <= 100:
+        st.write("Drag to reorder pages:")
+        page_labels = [f"Page {i}" for i in range(1, n_pages + 1)]
+        sorted_labels = sort_items(page_labels, key="edit_dnd_sort")
+        new_order_dnd = [int(lbl.replace("Page ", "")) for lbl in sorted_labels]
+        if st.button("Apply drag-and-drop order", key="edit_dnd_apply"):
+            try:
+                with st.spinner("Reordering pages..."):
+                    result = reorder_pages(base_bytes, new_order_dnd, password=pw or None)
+                st.success(f"Reordered pages - {bytes_size(len(result))}")
+                _record_history("Reorder (drag-drop)", base_name, result)
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_reordered.pdf",
+                    mime="application/pdf",
+                    key="edit_dnd_dl",
+                )
+            except Exception as e:
+                st.error(str(e))
+        st.markdown("---")
+        st.write("Or enter order manually:")
+
     st.write("Provide a full permutation like: `3,1,2,...` (must include every page exactly once).")
     reorder_text = st.text_input("New order", value=",".join(str(i) for i in range(1, n_pages + 1)))
     if st.button("Reorder"):
@@ -859,6 +1070,7 @@ def render_edit() -> None:
                 order = [int(x.strip()) for x in reorder_text.split(",") if x.strip()]
                 result = reorder_pages(base_bytes, order, password=pw or None)
             st.success(f"Reordered pages - {bytes_size(len(result))}")
+            _record_history("Reorder", base_name, result)
             st.download_button(
                 "Download PDF",
                 data=result,
@@ -878,6 +1090,7 @@ def render_edit() -> None:
                 pages = parse_pages_list(rot_pages_text) if rot_pages_text.strip() else None
                 result = rotate_pages(base_bytes, rot, pages_1based=pages, password=pw or None)
             st.success(f"Rotated - {bytes_size(len(result))}")
+            _record_history("Rotate", base_name, result)
             st.download_button(
                 "Download PDF",
                 data=result,
@@ -1069,11 +1282,43 @@ def render_pages() -> None:
         st.caption("Select pages. Selection order is preserved.")
         selected_pages: List[int] = []
 
+        # Paginated thumbnail display (20 per page)
+        _THUMBS_PER_PAGE = 20
+        total_thumb_pages = max(1, (len(thumbs) + _THUMBS_PER_PAGE - 1) // _THUMBS_PER_PAGE)
+        tp_key = f"thumb_page_idx::{base_name}"
+        if tp_key not in st.session_state:
+            st.session_state[tp_key] = 0
+        tp_idx = st.session_state[tp_key]
+        tp_idx = max(0, min(tp_idx, total_thumb_pages - 1))
+
+        start = tp_idx * _THUMBS_PER_PAGE
+        end = min(start + _THUMBS_PER_PAGE, len(thumbs))
+        page_thumbs = thumbs[start:end]
+
+        if total_thumb_pages > 1:
+            pc1, pc2, pc3 = st.columns([1, 2, 1])
+            with pc1:
+                if st.button("← Prev", key="thumb_prev", disabled=(tp_idx == 0)):
+                    st.session_state[tp_key] = tp_idx - 1
+                    st.rerun()
+            with pc2:
+                st.caption(f"Page {tp_idx + 1} of {total_thumb_pages} ({len(thumbs)} thumbnails total)")
+            with pc3:
+                if st.button("Next →", key="thumb_next", disabled=(tp_idx >= total_thumb_pages - 1)):
+                    st.session_state[tp_key] = tp_idx + 1
+                    st.rerun()
+
         cols = st.columns(4)
-        for idx, (pno, png) in enumerate(thumbs):
+        for idx, (pno, png) in enumerate(page_thumbs):
             with cols[idx % 4]:
                 st.image(png, caption=f"Page {pno}", use_container_width=True)
                 if st.checkbox(f"Select {pno}", key=f"sel_{base_name}_{pno}"):
+                    selected_pages.append(pno)
+
+        # Also check pages on other thumbnail pages that were previously selected
+        for pno, _png in thumbs:
+            if pno not in [p for p, _ in page_thumbs]:
+                if st.session_state.get(f"sel_{base_name}_{pno}", False):
                     selected_pages.append(pno)
 
         st.write("Selected:", selected_pages if selected_pages else "None")
@@ -1724,6 +1969,7 @@ def render_opt() -> None:
             </div>
             """, unsafe_allow_html=True)
 
+            _record_history("Optimize", base_name, result)
             st.download_button(
                 "Download optimized PDF",
                 data=result,
@@ -1981,6 +2227,8 @@ def render_batch() -> None:
 
         if results:
             st.success(f"Processed {len(results)} file(s) successfully.")
+            for rname, rdata in results:
+                _record_history(f"Batch ({batch_op})", rname, rdata)
             z = to_zip_bytes(results)
             st.download_button(
                 "Download results as ZIP",
@@ -2482,6 +2730,248 @@ def render_pdf2pptx() -> None:
             st.error(str(e))
 
 
+# ── Tool: Pipeline Builder ────────────────────────────────────────────────────
+def render_pipeline() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Pipeline Builder")
+    st.write("Chain multiple operations and run them sequentially on a PDF.")
+
+    # ── Template management ──
+    st.markdown("#### Templates")
+    templates = st.session_state["pipeline_templates"]
+    template_names = list(templates.keys())
+
+    tc1, tc2, tc3 = st.columns(3)
+    with tc1:
+        chosen_tpl = st.selectbox("Saved templates", ["(none)"] + template_names, key="pipe_tpl_sel")
+    with tc2:
+        if st.button("Load template", key="pipe_tpl_load") and chosen_tpl != "(none)":
+            import copy
+            st.session_state["pipeline_steps"] = copy.deepcopy(templates[chosen_tpl])
+            st.rerun()
+    with tc3:
+        tpl_save_name = st.text_input("Save current as", key="pipe_tpl_save_name")
+        if st.button("Save template", key="pipe_tpl_save") and tpl_save_name.strip():
+            import copy
+            templates[tpl_save_name.strip()] = copy.deepcopy(st.session_state["pipeline_steps"])
+            _save_templates_to_disk()
+            st.success(f"Saved template '{tpl_save_name.strip()}'")
+            st.rerun()
+
+    st.divider()
+
+    # ── Step editor ──
+    st.markdown("#### Pipeline Steps")
+    steps = st.session_state["pipeline_steps"]
+    op_keys = list(PIPELINE_OPS.keys())
+    op_labels = [PIPELINE_OPS[k]["label"] for k in op_keys]
+
+    to_delete = None
+    swap_pair = None
+
+    for i, step in enumerate(steps):
+        with st.expander(f"Step {i + 1}: {PIPELINE_OPS[step['op']]['label']}", expanded=True):
+            c1, c2, c3 = st.columns([3, 1, 1])
+            with c1:
+                cur_idx = op_keys.index(step["op"]) if step["op"] in op_keys else 0
+                new_op = st.selectbox("Operation", op_labels, index=cur_idx, key=f"pipe_op_{i}")
+                new_key = op_keys[op_labels.index(new_op)]
+                if new_key != step["op"]:
+                    step["op"] = new_key
+                    step["config"] = {}
+                _render_pipeline_step_config(i, step)
+            with c2:
+                if i > 0 and st.button("↑", key=f"pipe_up_{i}"):
+                    swap_pair = (i, i - 1)
+                if i < len(steps) - 1 and st.button("↓", key=f"pipe_down_{i}"):
+                    swap_pair = (i, i + 1)
+            with c3:
+                if st.button("🗑️ Delete", key=f"pipe_del_{i}"):
+                    to_delete = i
+
+    if to_delete is not None:
+        steps.pop(to_delete)
+        st.rerun()
+    if swap_pair is not None:
+        a, b = swap_pair
+        steps[a], steps[b] = steps[b], steps[a]
+        st.rerun()
+
+    if st.button("➕ Add step", key="pipe_add"):
+        steps.append({"op": "optimize", "config": {}})
+        st.rerun()
+
+    st.divider()
+
+    # ── Execute ──
+    st.markdown("#### Execute Pipeline")
+    if not steps:
+        st.info("Add at least one step to the pipeline.")
+        return
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pipe_pdf")
+    base_bytes = pdf_map[base_name]
+
+    if st.button("Run pipeline", type="primary", key="pipe_run"):
+        try:
+            progress = st.progress(0, text="Starting pipeline...")
+            result = _execute_pipeline(base_bytes, steps, progress)
+            st.session_state["pipeline_result"] = result
+            st.success(f"Pipeline complete! Output: {bytes_size(len(result))}")
+            _record_history("Pipeline", base_name, result)
+            st.download_button(
+                "Download result",
+                data=result,
+                file_name=f"{base_name}_pipeline.pdf",
+                mime="application/pdf",
+                key="pipe_dl",
+            )
+        except Exception as e:
+            st.error(f"Pipeline failed: {e}")
+
+
+# ── Tool: Operation History ──────────────────────────────────────────────────
+def render_history() -> None:
+    st.subheader("Operation History")
+    st.write("View recent operations and re-download results.")
+
+    hist = st.session_state["op_history"]
+
+    if st.button("Clear history", key="hist_clear"):
+        st.session_state["op_history"] = []
+        st.rerun()
+
+    if not hist:
+        st.info("No operations recorded yet. Use tools like Optimize, Pipeline, Batch, or Edit Pages to build history.")
+        return
+
+    for i, entry in enumerate(reversed(hist)):
+        real_idx = len(hist) - 1 - i
+        with st.expander(f"{entry['name']} — {entry['timestamp']}", expanded=(i == 0)):
+            st.caption(f"**Type:** {entry['operation_type']}  |  **Input:** {entry['input_filename']}  |  **Size:** {bytes_size(entry['output_size'])}")
+            hc1, hc2 = st.columns(2)
+            with hc1:
+                st.download_button(
+                    "Download result",
+                    data=entry["output_bytes"],
+                    file_name=f"history_{real_idx}_{entry['operation_type']}.pdf",
+                    mime="application/pdf",
+                    key=f"hist_dl_{real_idx}",
+                )
+            with hc2:
+                if st.button("Use as input", key=f"hist_use_{real_idx}"):
+                    fname = f"history_{entry['operation_type']}.pdf"
+                    pdfs = st.session_state.get("pdfs", [])
+                    pdfs.append((fname, entry["output_bytes"]))
+                    st.session_state["pdfs"] = pdfs
+                    st.success(f"Added '{fname}' to uploaded files.")
+                    st.rerun()
+
+
+# ── Tool: Folder Import ─────────────────────────────────────────────────────
+def render_folder() -> None:
+    st.subheader("Local Folder Import")
+    st.write("Scan a local folder and import PDF files into the session.")
+
+    folder_path = st.text_input("Folder path", value="", key="folder_path", placeholder="e.g. C:/Users/Documents/PDFs")
+
+    if st.button("Scan folder", key="folder_scan"):
+        if not folder_path.strip():
+            st.error("Please enter a folder path.")
+        elif not os.path.isdir(folder_path.strip()):
+            st.error(f"'{folder_path.strip()}' is not a valid directory or cannot be accessed.")
+        else:
+            try:
+                all_files = os.listdir(folder_path.strip())
+                pdf_files = sorted([f for f in all_files if f.lower().endswith(".pdf")])
+                st.session_state["folder_scan_results"] = pdf_files
+                st.session_state["folder_scan_path"] = folder_path.strip()
+                if not pdf_files:
+                    st.warning("No PDF files found in this folder.")
+                else:
+                    st.success(f"Found {len(pdf_files)} PDF file(s).")
+            except PermissionError:
+                st.error("Permission denied. Cannot read this folder.")
+            except Exception as e:
+                st.error(f"Error scanning folder: {e}")
+
+    scan_results = st.session_state.get("folder_scan_results", [])
+    scan_path = st.session_state.get("folder_scan_path", "")
+
+    if scan_results:
+        st.markdown(f"**Found in:** `{scan_path}`")
+        selected = []
+        for f in scan_results:
+            if st.checkbox(f, value=True, key=f"folder_sel_{f}"):
+                selected.append(f)
+
+        st.caption(f"{len(selected)} of {len(scan_results)} selected")
+
+        if st.button("Import selected", type="primary", key="folder_import") and selected:
+            pdfs = st.session_state.get("pdfs", [])
+            imported = 0
+            for fname in selected:
+                fpath = os.path.join(scan_path, fname)
+                try:
+                    with open(fpath, "rb") as fh:
+                        data = fh.read()
+                    pdfs.append((fname, data))
+                    imported += 1
+                except Exception as e:
+                    st.error(f"Failed to read {fname}: {e}")
+            st.session_state["pdfs"] = pdfs
+            st.success(f"Imported {imported} file(s).")
+            st.session_state["folder_scan_results"] = []
+            st.rerun()
+
+
+# ── Tool: Download Bundle ────────────────────────────────────────────────────
+def render_bundle() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Download Bundle")
+    st.write("Package all uploaded PDFs into a single ZIP with a manifest.")
+
+    st.markdown("#### Files in session")
+    manifest_files = []
+    for name in pdf_names:
+        data = pdf_map[name]
+        size = len(data)
+        try:
+            n = page_count(data)
+        except Exception:
+            n = 0
+        st.caption(f"- **{name}** — {bytes_size(size)}, {n} page(s)")
+        manifest_files.append({
+            "filename": name,
+            "size_bytes": size,
+            "size_display": bytes_size(size),
+            "page_count": n,
+            "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
+        })
+
+    if st.button("Create bundle ZIP", type="primary", key="bundle_create"):
+        manifest = {
+            "created": datetime.datetime.now().isoformat(timespec="seconds"),
+            "file_count": len(pdf_names),
+            "files": manifest_files,
+        }
+        files_for_zip: List[Tuple[str, bytes]] = []
+        for name in pdf_names:
+            files_for_zip.append((name, pdf_map[name]))
+        files_for_zip.append(("manifest.json", json.dumps(manifest, indent=2).encode("utf-8")))
+        z = to_zip_bytes(files_for_zip)
+        st.success(f"Bundle created: {bytes_size(len(z))} ({len(pdf_names)} file(s))")
+        st.download_button(
+            "Download bundle ZIP",
+            data=z,
+            file_name="pdf_bundle.zip",
+            mime="application/zip",
+            key="bundle_dl",
+        )
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -2521,6 +3011,10 @@ _TOOL_RENDERERS = {
     "meta": render_meta,
     "opt": render_opt,
     "batch": render_batch,
+    "pipeline": render_pipeline,
+    "folder": render_folder,
+    "bundle": render_bundle,
+    "history": render_history,
 }
 
 renderer = _TOOL_RENDERERS.get(active_tool, render_home)

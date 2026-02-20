@@ -87,6 +87,8 @@ Here are high-value additions (grouped by “users actually want this”):
 
 ###Integrations
 
+* Provide a webpage or URL, then convert that into PDF. 
+
 * Watch folder (drop PDFs into a directory → auto process)
 
 * S3 / MinIO / NAS import/export
