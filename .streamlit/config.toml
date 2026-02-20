@@ -2,8 +2,10 @@
 port = 8443
 address = "127.0.0.1"
 headless = true
-enableCORS = true
+enableCORS = false
 enableXsrfProtection = true
+maxUploadSize = 500
+maxMessageSize = 500
 
 [browser]
 gatherUsageStats = false

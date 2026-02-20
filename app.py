@@ -72,7 +72,7 @@ from pdf_ops import (
 
 _VERSION = "0.6.0"
 
-st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4")
+st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4", initial_sidebar_state="expanded")
 
 # ── Pipeline operation definitions ────────────────────────────────────────────
 PIPELINE_OPS = {
@@ -137,8 +137,28 @@ st.markdown("""
 [data-testid="stStatusWidget"],
 [data-testid="stToolbar"],
 [data-testid="stDecoration"],
-header[data-testid="stHeader"],
 #MainMenu, footer { display: none !important; }
+header[data-testid="stHeader"] { background: transparent !important; }
+/* Sidebar expand button – high z-index, visible colors on dark bg */
+[data-testid="collapsedControl"] {
+    z-index: 1000000 !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+}
+[data-testid="collapsedControl"] button {
+    background: rgba(14, 165, 233, 0.25) !important;
+    border: 1px solid rgba(14, 165, 233, 0.5) !important;
+    border-radius: 8px !important;
+    color: #7DD3FC !important;
+}
+[data-testid="collapsedControl"] button:hover {
+    background: rgba(14, 165, 233, 0.4) !important;
+}
+[data-testid="collapsedControl"] svg line,
+[data-testid="collapsedControl"] svg polyline,
+[data-testid="collapsedControl"] svg path {
+    stroke: #7DD3FC !important;
+}
 .block-container { padding-top: 1.5rem !important; }
 
 /* ---------- Animated background ---------- */
