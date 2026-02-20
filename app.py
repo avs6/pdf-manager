@@ -8,6 +8,7 @@ import streamlit as st
 
 from pdf_ops import (
     PDFOpError,
+    add_header_footer,
     add_page_numbers,
     add_text_stamp,
     audit_pdf,
@@ -24,6 +25,7 @@ from pdf_ops import (
     extract_pages,
     extract_text,
     fill_form_fields,
+    flatten_pdf,
     get_bookmarks,
     get_metadata,
     images_to_pdf,
@@ -42,12 +44,14 @@ from pdf_ops import (
     reorder_pages,
     render_page_thumbnails,
     resize_pages,
+    reverse_pages,
     rotate_pages,
     sanitize_pdf,
     search_text_in_pdf,
     set_bookmarks,
     set_metadata,
     split_all_pages,
+    split_by_bookmarks,
     split_by_ranges,
     watermark_pdf,
 )
@@ -61,6 +65,7 @@ TOOL_GROUPS = {
     "Combine & Split": {
         "📎 Merge & Interleave": "merge",
         "✂️ Split": "split",
+        "📑 Split by Bookmarks": "splitbm",
     },
     "Page Tools": {
         "📄 Edit Pages": "edit",
@@ -68,6 +73,8 @@ TOOL_GROUPS = {
         "📐 Resize": "resize",
         "📑 Extract Pages": "extract",
         "🔢 Page Numbers": "pagenum",
+        "📝 Header / Footer": "headfoot",
+        "🔃 Reverse Pages": "reverse",
         "🖼️ Thumbnails": "pages",
     },
     "Layout": {
@@ -100,6 +107,7 @@ TOOL_GROUPS = {
     "Security & Cleanup": {
         "🔒 Encrypt / Decrypt": "security",
         "🧹 Sanitize": "sanitize",
+        "📋 Flatten": "flatten",
         "📊 Metadata": "meta",
         "⚡ Optimize": "opt",
     },
@@ -1727,6 +1735,158 @@ def render_opt() -> None:
 
 
 # ── Tool: Batch ──────────────────────────────────────────────────────────────
+# ── Tool: Split by Bookmarks ──────────────────────────────────────────────────
+def render_split_bookmarks() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Split by Bookmarks")
+    st.write("Split a PDF into separate files at each top-level (level-1) bookmark.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="splitbm_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="splitbm_pw")
+
+    # Show bookmark count
+    try:
+        bm = get_bookmarks(base_bytes, password=pw or None)
+        level1_count = sum(1 for entry in bm if entry[0] == 1)
+        st.caption(f"Bookmarks: {len(bm)} total, {level1_count} top-level")
+    except Exception:
+        st.caption("Bookmarks: unable to read")
+
+    if st.button("Split by bookmarks", type="primary", key="splitbm_btn"):
+        try:
+            with st.spinner("Splitting by bookmarks..."):
+                parts = split_by_bookmarks(base_bytes, password=pw or None)
+                z = to_zip_bytes(parts)
+            st.success(f"Created {len(parts)} part(s) - ZIP {bytes_size(len(z))}")
+            for fname, _ in parts:
+                st.caption(f"  - {fname}")
+            st.download_button(
+                "Download ZIP",
+                data=z,
+                file_name=f"{base_name}_split_bookmarks.zip",
+                mime="application/zip",
+            )
+        except PDFOpError as e:
+            st.error(str(e))
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Header / Footer ────────────────────────────────────────────────────
+def render_headfoot() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Header / Footer")
+    st.write("Add repeating header and/or footer text to every page.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="headfoot_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="headfoot_pw")
+
+    header_text = st.text_input("Header text (leave blank to skip)", value="", key="headfoot_header")
+    footer_text = st.text_input("Footer text (leave blank to skip)", value="", key="headfoot_footer")
+
+    st.info("Available placeholders: `{n}` (page number), `{total}` (total pages), `{date}` (current date)")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        hf_font_size = st.number_input("Font size", min_value=6, max_value=48, value=9, step=1, key="headfoot_fs")
+    with col2:
+        hf_margin = st.number_input("Margin (points)", min_value=10.0, max_value=200.0, value=36.0, step=1.0, key="headfoot_margin")
+
+    hf_color_hex = st.color_picker("Text color", value="#000000", key="headfoot_color")
+    hf_color = tuple(int(hf_color_hex.lstrip("#")[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+
+    if st.button("Apply", type="primary", key="headfoot_btn"):
+        if not header_text.strip() and not footer_text.strip():
+            st.error("Please enter at least a header or footer text.")
+        else:
+            try:
+                with st.spinner("Adding header/footer..."):
+                    result = add_header_footer(
+                        base_bytes,
+                        header_text=header_text,
+                        footer_text=footer_text,
+                        font_size=int(hf_font_size),
+                        margin=float(hf_margin),
+                        color=hf_color,
+                        password=pw or None,
+                    )
+                st.success(f"Header/footer added - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_headfoot.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
+# ── Tool: Flatten ─────────────────────────────────────────────────────────────
+def render_flatten() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Flatten PDF")
+    st.write(
+        "Flatten a PDF: make form fields static (non-editable) and remove all annotations. "
+        "Useful for distributing final versions of filled forms."
+    )
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="flatten_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="flatten_pw")
+
+    if st.button("Flatten PDF", type="primary", key="flatten_btn"):
+        try:
+            with st.spinner("Flattening PDF..."):
+                result = flatten_pdf(base_bytes, password=pw or None)
+            st.success(f"Flattened - {bytes_size(len(result))}")
+            st.download_button(
+                "Download flattened PDF",
+                data=result,
+                file_name=f"{base_name}_flattened.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Reverse Pages ──────────────────────────────────────────────────────
+def render_reverse() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Reverse Page Order")
+    st.write("Reverse the order of all pages in a PDF.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="reverse_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="reverse_pw")
+
+    try:
+        n_pages = page_count(base_bytes, password=pw or None)
+        st.caption(f"Pages: {n_pages}")
+    except PDFOpError as e:
+        st.error(str(e))
+        st.stop()
+
+    if st.button("Reverse page order", type="primary", key="reverse_btn"):
+        try:
+            with st.spinner("Reversing page order..."):
+                result = reverse_pages(base_bytes, password=pw or None)
+            st.success(f"Reversed - {bytes_size(len(result))}")
+            st.download_button(
+                "Download reversed PDF",
+                data=result,
+                file_name=f"{base_name}_reversed.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
 def render_batch() -> None:
     pdf_map, pdf_names = _get_pdfs()
 
@@ -1735,7 +1895,7 @@ def render_batch() -> None:
 
     batch_op = st.selectbox(
         "Operation",
-        ["Optimize all", "Add page numbers to all", "OCR all", "Rotate all", "Watermark all (text stamp)"],
+        ["Optimize all", "Add page numbers to all", "Add header/footer to all", "OCR all", "Rotate all", "Watermark all (text stamp)", "Reverse all", "Flatten all"],
         key="batch_op",
     )
 
@@ -1756,6 +1916,10 @@ def render_batch() -> None:
         batch_opts["text"] = st.text_input("Stamp text", value="CONFIDENTIAL", key="batch_wm_text")
         batch_opts["font_size"] = st.number_input("Font size", min_value=6, max_value=120, value=24, step=1, key="batch_wm_fs")
         batch_opts["opacity"] = st.slider("Opacity", 0.0, 1.0, 0.4, key="batch_wm_op")
+    elif batch_op == "Add header/footer to all":
+        batch_opts["header_text"] = st.text_input("Header text", value="", key="batch_hf_header")
+        batch_opts["footer_text"] = st.text_input("Footer text", value="Page {n} of {total}", key="batch_hf_footer")
+        batch_opts["font_size"] = st.number_input("Font size", min_value=6, max_value=48, value=9, step=1, key="batch_hf_fs")
 
     if st.button("Run batch operation", type="primary", key="batch_btn"):
         pdfs = st.session_state.get("pdfs", [])
@@ -1791,6 +1955,20 @@ def render_batch() -> None:
                         opacity=float(batch_opts["opacity"]),
                     )
                     results.append((f"{name}_stamped.pdf", out))
+                elif batch_op == "Add header/footer to all":
+                    out = add_header_footer(
+                        data,
+                        header_text=batch_opts["header_text"],
+                        footer_text=batch_opts["footer_text"],
+                        font_size=int(batch_opts["font_size"]),
+                    )
+                    results.append((f"{name}_headfoot.pdf", out))
+                elif batch_op == "Reverse all":
+                    out = reverse_pages(data)
+                    results.append((f"{name}_reversed.pdf", out))
+                elif batch_op == "Flatten all":
+                    out = flatten_pdf(data)
+                    results.append((f"{name}_flattened.pdf", out))
             except Exception as e:
                 errors.append(f"{name}: {e}")
 
@@ -2309,11 +2487,14 @@ _TOOL_RENDERERS = {
     "home": render_home,
     "merge": render_merge,
     "split": render_split,
+    "splitbm": render_split_bookmarks,
     "edit": render_edit,
     "crop": render_crop,
     "resize": render_resize,
     "extract": render_extract,
     "pagenum": render_pagenum,
+    "headfoot": render_headfoot,
+    "reverse": render_reverse,
     "pages": render_pages,
     "nup": render_nup,
     "booklet": render_booklet,
@@ -2336,6 +2517,7 @@ _TOOL_RENDERERS = {
     "audit": render_audit,
     "security": render_security,
     "sanitize": render_sanitize,
+    "flatten": render_flatten,
     "meta": render_meta,
     "opt": render_opt,
     "batch": render_batch,

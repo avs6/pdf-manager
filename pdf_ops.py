@@ -1750,3 +1750,179 @@ def auto_convert_to_pdf(filename: str, file_bytes: bytes) -> tuple[str, bytes]:
         return f"{base}.pdf", pdf_bytes_out
     else:
         raise PDFOpError(f"Unsupported format for auto-conversion: .{ext}")
+
+
+# ── New Utility Functions ─────────────────────────────────────────────────────
+
+def split_by_bookmarks(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> list[tuple[str, bytes]]:
+    """
+    Split a PDF by level-1 bookmarks (top-level chapters).
+    Returns list of (sanitized_title.pdf, pdf_bytes) pairs.
+    """
+    import re
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    toc = doc.get_toc()
+    if not toc:
+        doc.close()
+        raise PDFOpError("No bookmarks found in this PDF.")
+
+    # Filter to level-1 bookmarks only
+    level1 = [(title, page - 1) for level, title, page in toc if level == 1]
+    if not level1:
+        doc.close()
+        raise PDFOpError("No level-1 bookmarks found in this PDF.")
+
+    n = len(doc)
+    results: list[tuple[str, bytes]] = []
+
+    for i, (title, start_page) in enumerate(level1):
+        end_page = level1[i + 1][1] - 1 if i + 1 < len(level1) else n - 1
+
+        # Sanitize title for filename
+        safe_title = re.sub(r'[^\w\s-]', '_', title).strip()
+        safe_title = re.sub(r'\s+', '_', safe_title)
+        safe_title = safe_title[:50]
+        if not safe_title:
+            safe_title = f"section_{i + 1}"
+
+        writer = PdfWriter()
+        reader = _read_pdf_bytes(pdf_bytes, password=password)
+        for p in range(start_page, end_page + 1):
+            writer.add_page(reader.pages[p])
+
+        results.append((f"{safe_title}.pdf", _writer_to_bytes(writer)))
+
+    doc.close()
+    return results
+
+
+def add_header_footer(
+    pdf_bytes: bytes,
+    header_text: str = "",
+    footer_text: str = "",
+    font_size: int = 9,
+    margin: float = 36,
+    color: tuple[float, float, float] = (0, 0, 0),
+    password: str | None = None,
+) -> bytes:
+    """
+    Add header and/or footer text to every page.
+    Supports placeholders: {n} (page number), {total} (total pages), {date}.
+    """
+    from datetime import date
+
+    if not header_text.strip() and not footer_text.strip():
+        raise PDFOpError("At least one of header or footer text must be provided.")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    total = len(doc)
+    today = date.today().isoformat()
+
+    for i in range(total):
+        page = doc[i]
+        rect = page.rect
+        num = i + 1
+
+        for text_template, is_header in [(header_text, True), (footer_text, False)]:
+            if not text_template.strip():
+                continue
+
+            text = (
+                text_template
+                .replace("{n}", str(num))
+                .replace("{total}", str(total))
+                .replace("{date}", today)
+            )
+
+            text_len = fitz.get_text_length(text, fontsize=font_size)
+            x = (rect.width - text_len) / 2
+
+            if is_header:
+                y = margin + font_size
+            else:
+                y = rect.height - margin
+
+            shape = page.new_shape()
+            shape.insert_text((x, y), text, fontsize=font_size, color=color)
+            shape.commit()
+
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def flatten_pdf(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> bytes:
+    """
+    Flatten a PDF: make form fields static and remove annotations.
+    """
+    # Step 1: Flatten forms using pypdf
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    writer = PdfWriter()
+    writer.append(reader)
+
+    # Remove AcroForm to make fields static
+    if "/AcroForm" in writer._root_object:
+        writer._root_object.pop("/AcroForm")
+
+    intermediate = _writer_to_bytes(writer)
+
+    # Step 2: Remove annotations using PyMuPDF
+    doc = fitz.open(stream=intermediate, filetype="pdf")
+
+    for page in doc:
+        # Apply any redaction annotations first
+        annots = list(page.annots()) if page.annots() else []
+        has_redactions = any(a.type[0] == 12 for a in annots)  # 12 = Redact
+        if has_redactions:
+            page.apply_redactions()
+
+        # Delete all remaining annotations
+        annot = page.first_annot
+        while annot:
+            next_annot = annot.next
+            page.delete_annot(annot)
+            annot = next_annot
+
+    out = doc.tobytes(garbage=4)
+    doc.close()
+    return out
+
+
+def reverse_pages(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> bytes:
+    """
+    Reverse the page order of a PDF.
+    """
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    n = len(reader.pages)
+    writer = PdfWriter()
+
+    for i in range(n - 1, -1, -1):
+        writer.add_page(reader.pages[i])
+
+    return _writer_to_bytes(writer)
