@@ -11,12 +11,14 @@ from pdf_ops import (
     add_page_numbers,
     add_text_stamp,
     audit_pdf,
+    auto_convert_to_pdf,
     booklet_impose,
     compress_pdf_best_effort,
     crop_pages,
     decrypt_pdf,
     delete_pages,
     diff_pdfs,
+    docx_to_pdf,
     encrypt_pdf,
     extract_embedded_images,
     extract_pages,
@@ -32,7 +34,10 @@ from pdf_ops import (
     nup_pages,
     ocr_to_searchable_pdf,
     page_count,
+    pdf_to_docx,
     pdf_to_images,
+    pdf_to_pptx,
+    pptx_to_pdf,
     redact_text,
     reorder_pages,
     render_page_thumbnails,
@@ -47,7 +52,7 @@ from pdf_ops import (
     watermark_pdf,
 )
 
-_VERSION = "0.4.0"
+_VERSION = "0.5.0"
 
 st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4")
 
@@ -79,9 +84,14 @@ TOOL_GROUPS = {
         "💧 Watermark / Stamp": "watermark",
         "🖼️ Extract Images": "extractimg",
     },
-    "Convert": {
+    "Convert & Documents": {
         "🖼️ PDF → Images": "pdf2img",
         "📄 Images → PDF": "img2pdf",
+        "🔄 Convert Hub": "convert",
+        "📝 DOCX → PDF": "docx2pdf",
+        "📊 PPTX → PDF": "pptx2pdf",
+        "📄 PDF → DOCX": "pdf2docx",
+        "📊 PDF → PPTX": "pdf2pptx",
     },
     "Review": {
         "📊 Diff / Compare": "diff",
@@ -104,94 +114,44 @@ for _grp in TOOL_GROUPS.values():
     for _label, _key in _grp.items():
         _TOOL_KEY_TO_LABEL[_key] = _label
 
-# ── Custom CSS theme (Blue / Teal) ───────────────────────────────────────────
+# ── Custom CSS theme (Blue / Teal — Glassmorphism) ───────────────────────────
 st.markdown("""
 <style>
-/* ---------- Sidebar ---------- */
-section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #0B1120 0%, #111827 100%);
+/* ---------- Hide Streamlit chrome ---------- */
+[data-testid="stStatusWidget"],
+[data-testid="stToolbar"],
+[data-testid="stDecoration"],
+header[data-testid="stHeader"],
+#MainMenu, footer { display: none !important; }
+.block-container { padding-top: 1.5rem !important; }
+
+/* ---------- Animated background ---------- */
+@keyframes bgShift {
+    0%   { background-position: 0% 50%; }
+    50%  { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
 }
-section[data-testid="stSidebar"] .stMarkdown h1,
-section[data-testid="stSidebar"] .stMarkdown h2,
-section[data-testid="stSidebar"] .stMarkdown h3 {
-    color: #BAE6FD;
+.stApp {
+    background: linear-gradient(135deg, #0B1120, #111827, #0c1631, #0d1a2d);
+    background-size: 400% 400%;
+    animation: bgShift 20s ease infinite;
 }
 
-/* ---------- Primary buttons ---------- */
-.stButton > button[kind="primary"],
-.stButton > button[data-testid="stBaseButton-primary"] {
-    background: linear-gradient(135deg, #0EA5E9 0%, #06B6D4 100%);
-    border: none;
-    box-shadow: 0 2px 8px rgba(14,165,233,0.3);
-    transition: transform 0.15s, box-shadow 0.15s;
+/* ---------- Fade-in ---------- */
+@keyframes fadeInUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: translateY(0); }
 }
-.stButton > button[kind="primary"]:hover,
-.stButton > button[data-testid="stBaseButton-primary"]:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 14px rgba(14,165,233,0.45);
+section.main .block-container {
+    animation: fadeInUp 0.5s ease-out;
 }
 
-/* ---------- All buttons: rounder ---------- */
-.stButton > button, .stDownloadButton > button {
-    border-radius: 8px;
+/* ---------- Animated brand header ---------- */
+@keyframes gradientText {
+    0%   { background-position: 0% 50%; }
+    50%  { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
 }
-
-/* ---------- Download buttons ---------- */
-.stDownloadButton > button {
-    border: 1px solid rgba(14,165,233,0.4);
-    color: #7DD3FC;
-    transition: background 0.2s;
-}
-.stDownloadButton > button:hover {
-    background: rgba(14,165,233,0.15);
-}
-
-/* ---------- File uploader ---------- */
-section[data-testid="stFileUploader"] {
-    border: 2px dashed rgba(14,165,233,0.35);
-    border-radius: 12px;
-    padding: 0.5rem;
-    transition: border-color 0.2s;
-}
-section[data-testid="stFileUploader"]:hover {
-    border-color: rgba(14,165,233,0.65);
-}
-
-/* ---------- Expander ---------- */
-details[data-testid="stExpander"] {
-    border: 1px solid rgba(14,165,233,0.2);
-    border-radius: 10px;
-}
-
-/* ---------- Info card ---------- */
-.file-info-card {
-    background: rgba(14,165,233,0.08);
-    border: 1px solid rgba(14,165,233,0.22);
-    border-radius: 10px;
-    padding: 0.65rem 0.85rem;
-    margin-bottom: 0.5rem;
-    font-size: 0.82rem;
-    line-height: 1.55;
-}
-.file-info-card .fname {
-    font-weight: 700;
-    color: #BAE6FD;
-    word-break: break-all;
-}
-.file-info-card .fmeta {
-    color: #999;
-}
-.file-info-card .badge {
-    display: inline-block;
-    font-size: 0.7rem;
-    padding: 1px 7px;
-    border-radius: 6px;
-    font-weight: 600;
-}
-.badge-ok   { background: rgba(46,204,113,0.18); color: #2ecc71; }
-.badge-lock { background: rgba(231,76,60,0.18);  color: #e74c3c; }
-
-/* ---------- Branded header ---------- */
 .brand-header {
     padding: 0.3rem 0 0.6rem 0;
 }
@@ -199,7 +159,9 @@ details[data-testid="stExpander"] {
     font-size: 2rem;
     font-weight: 800;
     margin: 0;
-    background: linear-gradient(135deg, #0EA5E9, #BAE6FD);
+    background: linear-gradient(135deg, #0EA5E9, #38BDF8, #BAE6FD, #06B6D4, #0EA5E9);
+    background-size: 300% 300%;
+    animation: gradientText 4s ease infinite;
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
 }
@@ -220,7 +182,114 @@ details[data-testid="stExpander"] {
     font-weight: 600;
 }
 
-/* ---------- Metric cards for optimize ---------- */
+/* ---------- Enhanced sidebar ---------- */
+section[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #060d1b 0%, #0B1120 40%, #111827 100%);
+    position: relative;
+}
+section[data-testid="stSidebar"]::after {
+    content: "";
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: radial-gradient(ellipse at 50% 0%, rgba(14,165,233,0.08) 0%, transparent 70%);
+    pointer-events: none;
+}
+section[data-testid="stSidebar"] .stMarkdown h1,
+section[data-testid="stSidebar"] .stMarkdown h2,
+section[data-testid="stSidebar"] .stMarkdown h3 {
+    color: #BAE6FD;
+}
+
+/* ---------- Glow buttons ---------- */
+@keyframes glowPulse {
+    0%, 100% { box-shadow: 0 0 4px rgba(14,165,233,0.3); }
+    50%      { box-shadow: 0 0 12px rgba(14,165,233,0.5); }
+}
+.stButton > button[kind="primary"],
+.stButton > button[data-testid="stBaseButton-primary"] {
+    background: linear-gradient(135deg, #0EA5E9 0%, #06B6D4 50%, #0EA5E9 100%);
+    background-size: 200% auto;
+    border: none;
+    box-shadow: 0 2px 8px rgba(14,165,233,0.3);
+    transition: transform 0.15s, box-shadow 0.15s, background-position 0.4s;
+}
+.stButton > button[kind="primary"]:hover,
+.stButton > button[data-testid="stBaseButton-primary"]:hover {
+    transform: translateY(-1px);
+    background-position: right center;
+    box-shadow: 0 4px 18px rgba(14,165,233,0.5);
+}
+
+/* ---------- All buttons: rounder ---------- */
+.stButton > button, .stDownloadButton > button {
+    border-radius: 8px;
+}
+
+/* ---------- Download buttons ---------- */
+.stDownloadButton > button {
+    border: 1px solid rgba(14,165,233,0.4);
+    color: #7DD3FC;
+    transition: background 0.2s;
+}
+.stDownloadButton > button:hover {
+    background: rgba(14,165,233,0.15);
+}
+
+/* ---------- Enhanced file uploader ---------- */
+section[data-testid="stFileUploader"] {
+    border: 2px dashed rgba(14,165,233,0.35);
+    border-radius: 12px;
+    padding: 0.5rem;
+    transition: border-color 0.3s, background 0.3s, box-shadow 0.3s;
+}
+section[data-testid="stFileUploader"]:hover {
+    border-color: rgba(14,165,233,0.7);
+    background: rgba(14,165,233,0.04);
+    box-shadow: 0 0 16px rgba(14,165,233,0.12);
+}
+
+/* ---------- Expander ---------- */
+details[data-testid="stExpander"] {
+    border: 1px solid rgba(14,165,233,0.2);
+    border-radius: 10px;
+}
+
+/* ---------- Glassmorphism cards ---------- */
+.file-info-card {
+    background: rgba(14,165,233,0.06);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(14,165,233,0.18);
+    border-radius: 12px;
+    padding: 0.65rem 0.85rem;
+    margin-bottom: 0.5rem;
+    font-size: 0.82rem;
+    line-height: 1.55;
+    transition: transform 0.2s, box-shadow 0.2s;
+}
+.file-info-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 20px rgba(14,165,233,0.2);
+}
+.file-info-card .fname {
+    font-weight: 700;
+    color: #BAE6FD;
+    word-break: break-all;
+}
+.file-info-card .fmeta {
+    color: #999;
+}
+.file-info-card .badge {
+    display: inline-block;
+    font-size: 0.7rem;
+    padding: 1px 7px;
+    border-radius: 6px;
+    font-weight: 600;
+}
+.badge-ok   { background: rgba(46,204,113,0.18); color: #2ecc71; }
+.badge-lock { background: rgba(231,76,60,0.18);  color: #e74c3c; }
+
+/* ---------- Metric cards with glassmorphism ---------- */
 .metric-row {
     display: flex;
     gap: 1rem;
@@ -228,11 +297,18 @@ details[data-testid="stExpander"] {
 }
 .metric-card {
     flex: 1;
-    background: rgba(14,165,233,0.07);
-    border: 1px solid rgba(14,165,233,0.2);
-    border-radius: 10px;
+    background: rgba(14,165,233,0.06);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid rgba(14,165,233,0.18);
+    border-radius: 12px;
     padding: 0.75rem 1rem;
     text-align: center;
+    transition: transform 0.2s, box-shadow 0.2s;
+}
+.metric-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 20px rgba(14,165,233,0.2);
 }
 .metric-card .label { font-size: 0.75rem; color: #888; }
 .metric-card .value { font-size: 1.3rem; font-weight: 700; color: #BAE6FD; }
@@ -257,6 +333,13 @@ div[data-testid="stSidebar"] .nav-active button {
     background: rgba(14,165,233,0.18) !important;
     color: #38BDF8 !important;
     font-weight: 600;
+    border-left: 3px solid #0EA5E9;
+    animation: glowPulse 2s ease-in-out infinite;
+}
+
+/* ---------- Glowing focus states ---------- */
+input:focus, textarea:focus, [data-baseweb="select"] [aria-expanded="true"] {
+    box-shadow: 0 0 0 3px rgba(14,165,233,0.25) !important;
 }
 
 /* ---------- Thumbnail grid ---------- */
@@ -279,6 +362,30 @@ div[data-testid="stSidebar"] .nav-active button {
     color: #7DD3FC;
     margin-top: 0.2rem;
     word-break: break-all;
+}
+
+/* ---------- Quick action ribbon ---------- */
+.ribbon-wrap {
+    display: flex;
+    gap: 0.75rem;
+    justify-content: center;
+    margin: 0.5rem 0 1.2rem 0;
+}
+.ribbon-wrap button {
+    border-radius: 999px !important;
+    background: linear-gradient(135deg, #0EA5E9 0%, #06B6D4 50%, #0EA5E9 100%) !important;
+    background-size: 200% auto !important;
+    border: none !important;
+    color: white !important;
+    font-weight: 600 !important;
+    padding: 0.5rem 1.5rem !important;
+    transition: transform 0.15s, box-shadow 0.2s, background-position 0.4s !important;
+    box-shadow: 0 2px 10px rgba(14,165,233,0.3) !important;
+}
+.ribbon-wrap button:hover {
+    transform: translateY(-2px) !important;
+    background-position: right center !important;
+    box-shadow: 0 4px 20px rgba(14,165,233,0.5) !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -392,25 +499,71 @@ def render_home() -> None:
     </div>
     """, unsafe_allow_html=True)
 
+    # Quick action ribbon
+    st.markdown('<div class="ribbon-wrap">', unsafe_allow_html=True)
+    rc1, rc2, rc3, rc4 = st.columns(4)
+    with rc1:
+        if st.button("📎 Merge", key="ribbon_merge", use_container_width=True):
+            set_tool("merge")
+            st.rerun()
+    with rc2:
+        if st.button("✂️ Split", key="ribbon_split", use_container_width=True):
+            set_tool("split")
+            st.rerun()
+    with rc3:
+        if st.button("🔄 Convert", key="ribbon_convert", use_container_width=True):
+            set_tool("convert")
+            st.rerun()
+    with rc4:
+        if st.button("⚡ Compress", key="ribbon_compress", use_container_width=True):
+            set_tool("opt")
+            st.rerun()
+    st.markdown('</div>', unsafe_allow_html=True)
+
     uploaded = st.file_uploader(
-        "Upload one or more PDFs",
-        type=["pdf"],
+        "Upload PDFs, DOCX, or PPTX files",
+        type=["pdf", "docx", "pptx"],
         accept_multiple_files=True,
         key="home_upload",
     )
 
     if not uploaded:
-        st.info("Upload PDF(s) to begin. Then select a tool from the sidebar.")
+        st.info("Upload PDF, DOCX, or PPTX file(s) to begin. Then select a tool from the sidebar.")
+        return
+
+    # Process uploaded files — PDFs pass through, DOCX/PPTX auto-convert
+    pdf_list: list[tuple[str, bytes]] = []
+    for f in uploaded:
+        raw = f.getvalue()
+        ext = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else ""
+        if ext == "pdf":
+            pdf_list.append((f.name, raw))
+        elif ext in ("docx", "pptx"):
+            conv_key = f"converted::{f.name}"
+            if conv_key not in st.session_state:
+                try:
+                    with st.spinner(f"Converting {f.name} to PDF..."):
+                        new_name, pdf_bytes = auto_convert_to_pdf(f.name, raw)
+                    st.session_state[conv_key] = (new_name, pdf_bytes)
+                    st.toast(f"Converted {f.name} → {new_name}", icon="✅")
+                except Exception as e:
+                    st.error(f"Failed to convert {f.name}: {e}")
+                    continue
+            converted = st.session_state.get(conv_key)
+            if converted:
+                pdf_list.append(converted)
+
+    if not pdf_list:
+        st.warning("No valid files to process.")
         return
 
     # Store in session for tools
-    st.session_state["pdfs"] = [(f.name, f.getvalue()) for f in uploaded]
+    st.session_state["pdfs"] = pdf_list
 
     # File info cards
     st.markdown("#### Uploaded files")
-    card_cols = st.columns(min(len(uploaded), 4))
-    for idx, f in enumerate(uploaded):
-        raw = f.getvalue()
+    card_cols = st.columns(min(len(pdf_list), 4))
+    for idx, (name, raw) in enumerate(pdf_list):
         size_str = bytes_size(len(raw))
         try:
             n = page_count(raw)
@@ -431,7 +584,7 @@ def render_home() -> None:
         with card_cols[idx % len(card_cols)]:
             st.markdown(f"""
             <div class="file-info-card">
-                <div class="fname">{f.name}</div>
+                <div class="fname">{name}</div>
                 <div class="fmeta">{size_str} &middot; {pages_str} &middot; {enc_badge}</div>
             </div>
             """, unsafe_allow_html=True)
@@ -439,12 +592,11 @@ def render_home() -> None:
     # Auto-thumbnail grid
     st.markdown("#### Page previews")
     _AUTO_THUMB_CAP = 20
-    for f in uploaded:
-        raw = f.getvalue()
-        cache_key = f"auto_thumbs::{f.name}"
+    for name, raw in pdf_list:
+        cache_key = f"auto_thumbs::{name}"
         if cache_key not in st.session_state:
             try:
-                with st.spinner(f"Generating thumbnails for {f.name}..."):
+                with st.spinner(f"Generating thumbnails for {name}..."):
                     thumbs = render_page_thumbnails(raw, max_dim=200, dpi=72)
                 st.session_state[cache_key] = thumbs
             except Exception:
@@ -457,7 +609,7 @@ def render_home() -> None:
         show = thumbs[:_AUTO_THUMB_CAP]
         remaining = len(thumbs) - _AUTO_THUMB_CAP
 
-        st.caption(f"**{f.name}** — {len(thumbs)} page(s)")
+        st.caption(f"**{name}** — {len(thumbs)} page(s)")
         cols = st.columns(5)
         for tidx, (pno, png) in enumerate(show):
             with cols[tidx % 5]:
@@ -2009,6 +2161,149 @@ def render_audit() -> None:
             st.error(str(e))
 
 
+# ── Tool: Convert Hub ─────────────────────────────────────────────────────────
+def render_convert_hub() -> None:
+    st.subheader("Convert Hub")
+    st.write("Convert between PDF and document formats.")
+
+    direction = st.radio(
+        "Conversion direction",
+        ["DOCX → PDF", "PPTX → PDF", "PDF → DOCX", "PDF → PPTX"],
+        horizontal=True,
+        key="convert_hub_dir",
+    )
+
+    if direction == "DOCX → PDF":
+        render_docx2pdf()
+    elif direction == "PPTX → PDF":
+        render_pptx2pdf()
+    elif direction == "PDF → DOCX":
+        render_pdf2docx()
+    elif direction == "PDF → PPTX":
+        render_pdf2pptx()
+
+
+# ── Tool: DOCX to PDF ────────────────────────────────────────────────────────
+def render_docx2pdf() -> None:
+    st.subheader("DOCX → PDF")
+    st.write("Convert a Word document (.docx) to PDF.")
+
+    docx_file = st.file_uploader(
+        "Upload a .docx file",
+        type=["docx"],
+        key="docx2pdf_upload",
+    )
+
+    if docx_file:
+        st.caption(f"File: **{docx_file.name}** ({bytes_size(len(docx_file.getvalue()))})")
+
+        if st.button("Convert to PDF", type="primary", key="docx2pdf_btn"):
+            try:
+                with st.spinner("Converting DOCX to PDF..."):
+                    result = docx_to_pdf(docx_file.getvalue())
+                base = docx_file.name.rsplit(".", 1)[0]
+                st.success(f"Converted - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base}.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+    else:
+        st.info("Upload a .docx file to convert.")
+
+
+# ── Tool: PPTX to PDF ────────────────────────────────────────────────────────
+def render_pptx2pdf() -> None:
+    st.subheader("PPTX → PDF")
+    st.write("Convert a PowerPoint presentation (.pptx) to PDF.")
+
+    pptx_file = st.file_uploader(
+        "Upload a .pptx file",
+        type=["pptx"],
+        key="pptx2pdf_upload",
+    )
+
+    if pptx_file:
+        st.caption(f"File: **{pptx_file.name}** ({bytes_size(len(pptx_file.getvalue()))})")
+        dpi = st.slider("Render DPI (for images)", 72, 300, 150, 10, key="pptx2pdf_dpi")
+
+        if st.button("Convert to PDF", type="primary", key="pptx2pdf_btn"):
+            try:
+                with st.spinner("Converting PPTX to PDF..."):
+                    result = pptx_to_pdf(pptx_file.getvalue(), dpi=dpi)
+                base = pptx_file.name.rsplit(".", 1)[0]
+                st.success(f"Converted - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base}.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+    else:
+        st.info("Upload a .pptx file to convert.")
+
+
+# ── Tool: PDF to DOCX ────────────────────────────────────────────────────────
+def render_pdf2docx() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("PDF → DOCX")
+    st.write("Convert a PDF to a Word document (.docx).")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pdf2docx_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="pdf2docx_pw")
+    extract_imgs = st.checkbox("Include page images in DOCX", value=False, key="pdf2docx_imgs")
+
+    if st.button("Convert to DOCX", type="primary", key="pdf2docx_btn"):
+        try:
+            with st.spinner("Converting PDF to DOCX..."):
+                result = pdf_to_docx(base_bytes, password=pw or None, extract_images=extract_imgs)
+            base = base_name.rsplit(".", 1)[0]
+            st.success(f"Converted - {bytes_size(len(result))}")
+            st.download_button(
+                "Download DOCX",
+                data=result,
+                file_name=f"{base}.docx",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: PDF to PPTX ────────────────────────────────────────────────────────
+def render_pdf2pptx() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("PDF → PPTX")
+    st.write("Convert a PDF to a PowerPoint presentation (.pptx). Each page becomes a slide image.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pdf2pptx_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="pdf2pptx_pw")
+    dpi = st.slider("Render DPI", 72, 300, 150, 10, key="pdf2pptx_dpi")
+
+    if st.button("Convert to PPTX", type="primary", key="pdf2pptx_btn"):
+        try:
+            with st.spinner("Converting PDF to PPTX..."):
+                result = pdf_to_pptx(base_bytes, password=pw or None, dpi=dpi)
+            base = base_name.rsplit(".", 1)[0]
+            st.success(f"Converted - {bytes_size(len(result))}")
+            st.download_button(
+                "Download PPTX",
+                data=result,
+                file_name=f"{base}.pptx",
+                mime="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -2032,6 +2327,11 @@ _TOOL_RENDERERS = {
     "extractimg": render_extractimg,
     "pdf2img": render_pdf2img,
     "img2pdf": render_img2pdf,
+    "convert": render_convert_hub,
+    "docx2pdf": render_docx2pdf,
+    "pptx2pdf": render_pptx2pdf,
+    "pdf2docx": render_pdf2docx,
+    "pdf2pptx": render_pdf2pptx,
     "diff": render_diff,
     "audit": render_audit,
     "security": render_security,

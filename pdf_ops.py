@@ -16,6 +16,21 @@ from typing import Iterable
 from PIL import Image
 import pytesseract
 
+try:
+    from docx import Document as DocxDocument
+    from docx.shared import Inches, Pt
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    _HAS_DOCX = True
+except ImportError:
+    _HAS_DOCX = False
+
+try:
+    from pptx import Presentation
+    from pptx.util import Inches as PptxInches, Pt as PptxPt, Emu
+    _HAS_PPTX = True
+except ImportError:
+    _HAS_PPTX = False
+
 
 
 class PDFOpError(Exception):
@@ -1443,3 +1458,295 @@ def audit_pdf(
 
     doc.close()
     return report
+
+
+# ── Document Conversion Functions ─────────────────────────────────────────────
+
+def docx_to_pdf(docx_bytes: bytes) -> bytes:
+    """Convert a .docx file to PDF using python-docx + PyMuPDF text rendering."""
+    if not _HAS_DOCX:
+        raise PDFOpError("python-docx is not installed. Run: pip install python-docx")
+
+    doc = DocxDocument(io.BytesIO(docx_bytes))
+    pdf = fitz.open()
+
+    # A4 dimensions in points
+    page_w, page_h = fitz.paper_size("a4")
+    margin = 72  # 1 inch
+    usable_w = page_w - 2 * margin
+    y = margin
+    page = pdf.new_page(width=page_w, height=page_h)
+
+    def _new_page():
+        nonlocal page, y
+        page = pdf.new_page(width=page_w, height=page_h)
+        y = margin
+
+    for para in doc.paragraphs:
+        text = para.text.strip()
+        if not text:
+            y += 12
+            if y > page_h - margin:
+                _new_page()
+            continue
+
+        # Determine font size based on style
+        style_name = (para.style.name or "").lower()
+        if "heading 1" in style_name:
+            fontsize = 20
+            bold = True
+        elif "heading 2" in style_name:
+            fontsize = 16
+            bold = True
+        elif "heading 3" in style_name:
+            fontsize = 14
+            bold = True
+        else:
+            fontsize = 11
+            bold = False
+
+        fontname = "helv" if not bold else "hebo"
+        line_height = fontsize * 1.4
+
+        # Word-wrap
+        words = text.split()
+        lines: list[str] = []
+        current_line = ""
+        for word in words:
+            test = f"{current_line} {word}".strip()
+            tw = fitz.get_text_length(test, fontsize=fontsize, fontname=fontname)
+            if tw > usable_w and current_line:
+                lines.append(current_line)
+                current_line = word
+            else:
+                current_line = test
+        if current_line:
+            lines.append(current_line)
+
+        for line in lines:
+            if y + line_height > page_h - margin:
+                _new_page()
+            page.insert_text(
+                (margin, y),
+                line,
+                fontsize=fontsize,
+                fontname=fontname,
+                color=(0, 0, 0),
+            )
+            y += line_height
+
+        y += fontsize * 0.3  # paragraph spacing
+
+    # Handle tables
+    for table in doc.tables:
+        for row in table.rows:
+            row_text = " | ".join(cell.text.strip() for cell in row.cells)
+            if not row_text.strip():
+                continue
+            if y + 16 > page_h - margin:
+                _new_page()
+            # Truncate if too long
+            tw = fitz.get_text_length(row_text, fontsize=9, fontname="helv")
+            if tw > usable_w:
+                row_text = row_text[:int(len(row_text) * usable_w / tw)] + "..."
+            page.insert_text((margin, y), row_text, fontsize=9, fontname="helv", color=(0.2, 0.2, 0.2))
+            y += 14
+
+    out = pdf.tobytes()
+    pdf.close()
+    return out
+
+
+def pptx_to_pdf(pptx_bytes: bytes, dpi: int = 150) -> bytes:
+    """Convert a .pptx file to PDF by rendering slides with PyMuPDF."""
+    if not _HAS_PPTX:
+        raise PDFOpError("python-pptx is not installed. Run: pip install python-pptx")
+
+    prs = Presentation(io.BytesIO(pptx_bytes))
+    pdf = fitz.open()
+
+    slide_w_pt = prs.slide_width.pt if prs.slide_width else 720
+    slide_h_pt = prs.slide_height.pt if prs.slide_height else 540
+
+    for slide in prs.slides:
+        page = pdf.new_page(width=slide_w_pt, height=slide_h_pt)
+
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                tf = shape.text_frame
+                x = shape.left.pt if shape.left else 0
+                y_pos = shape.top.pt if shape.top else 0
+                shape_w = shape.width.pt if shape.width else slide_w_pt
+
+                for para in tf.paragraphs:
+                    text = para.text.strip()
+                    if not text:
+                        y_pos += 14
+                        continue
+
+                    # Determine font size from first run or default
+                    fontsize = 12
+                    if para.runs:
+                        run = para.runs[0]
+                        if run.font and run.font.size:
+                            fontsize = run.font.size.pt
+
+                    fontname = "helv"
+                    # Word-wrap within shape width
+                    words = text.split()
+                    lines: list[str] = []
+                    current_line = ""
+                    for word in words:
+                        test = f"{current_line} {word}".strip()
+                        tw = fitz.get_text_length(test, fontsize=fontsize, fontname=fontname)
+                        if tw > shape_w and current_line:
+                            lines.append(current_line)
+                            current_line = word
+                        else:
+                            current_line = test
+                    if current_line:
+                        lines.append(current_line)
+
+                    for line in lines:
+                        if y_pos < slide_h_pt - 10:
+                            page.insert_text(
+                                (x, y_pos),
+                                line,
+                                fontsize=fontsize,
+                                fontname=fontname,
+                                color=(0, 0, 0),
+                            )
+                        y_pos += fontsize * 1.3
+
+            elif shape.shape_type == 13 and shape.image:  # Picture
+                try:
+                    img_bytes = shape.image.blob
+                    x = shape.left.pt if shape.left else 0
+                    y = shape.top.pt if shape.top else 0
+                    w = shape.width.pt if shape.width else 100
+                    h = shape.height.pt if shape.height else 100
+                    rect = fitz.Rect(x, y, x + w, y + h)
+                    page.insert_image(rect, stream=img_bytes)
+                except Exception:
+                    pass
+
+    out = pdf.tobytes()
+    pdf.close()
+    return out
+
+
+def pdf_to_docx(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    extract_images: bool = False,
+) -> bytes:
+    """Convert a PDF to .docx by extracting text blocks per page."""
+    if not _HAS_DOCX:
+        raise PDFOpError("python-docx is not installed. Run: pip install python-docx")
+
+    doc_fitz = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc_fitz.is_encrypted:
+        if not password:
+            doc_fitz.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc_fitz.authenticate(password):
+            doc_fitz.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    docx_doc = DocxDocument()
+
+    for i in range(len(doc_fitz)):
+        page = doc_fitz[i]
+
+        if i > 0:
+            docx_doc.add_page_break()
+
+        # Add page header
+        heading = docx_doc.add_heading(f"Page {i + 1}", level=2)
+
+        # Extract text blocks
+        blocks = page.get_text("blocks")
+        for block in blocks:
+            if block[6] == 0:  # text block
+                text = block[4].strip()
+                if text:
+                    docx_doc.add_paragraph(text)
+
+        # Optionally extract page as thumbnail image
+        if extract_images:
+            try:
+                pix = page.get_pixmap(dpi=150, alpha=False)
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                img_buf = io.BytesIO()
+                img.save(img_buf, format="PNG", optimize=True)
+                img_buf.seek(0)
+                docx_doc.add_picture(img_buf, width=Inches(6))
+            except Exception:
+                pass
+
+    doc_fitz.close()
+
+    out_buf = io.BytesIO()
+    docx_doc.save(out_buf)
+    return out_buf.getvalue()
+
+
+def pdf_to_pptx(
+    pdf_bytes: bytes,
+    password: str | None = None,
+    dpi: int = 150,
+) -> bytes:
+    """Convert a PDF to .pptx by rendering each page as a full-slide image."""
+    if not _HAS_PPTX:
+        raise PDFOpError("python-pptx is not installed. Run: pip install python-pptx")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    prs = Presentation()
+    # Use widescreen layout
+    prs.slide_width = PptxInches(13.333)
+    prs.slide_height = PptxInches(7.5)
+    blank_layout = prs.slide_layouts[6]  # blank slide
+
+    for i in range(len(doc)):
+        page = doc[i]
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        img_buf = io.BytesIO()
+        img.save(img_buf, format="PNG")
+        img_buf.seek(0)
+
+        slide = prs.slides.add_slide(blank_layout)
+        slide.shapes.add_picture(
+            img_buf,
+            Emu(0), Emu(0),
+            prs.slide_width, prs.slide_height,
+        )
+
+    doc.close()
+
+    out_buf = io.BytesIO()
+    prs.save(out_buf)
+    return out_buf.getvalue()
+
+
+def auto_convert_to_pdf(filename: str, file_bytes: bytes) -> tuple[str, bytes]:
+    """Detect file extension and convert to PDF. Returns (new_filename, pdf_bytes)."""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    base = filename.rsplit(".", 1)[0] if "." in filename else filename
+
+    if ext == "docx":
+        pdf_bytes_out = docx_to_pdf(file_bytes)
+        return f"{base}.pdf", pdf_bytes_out
+    elif ext == "pptx":
+        pdf_bytes_out = pptx_to_pdf(file_bytes)
+        return f"{base}.pdf", pdf_bytes_out
+    else:
+        raise PDFOpError(f"Unsupported format for auto-conversion: .{ext}")
