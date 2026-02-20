@@ -58,6 +58,8 @@ Here are high-value additions (grouped by "users actually want this"):
 - [x] Progress bars + cancellation for OCR / heavy ops
 - [x] Drag-and-drop page reordering (grid + move handles)
 - [x] Large-PDF mode (lazy thumbnail generation, paginate thumbnails)
+- [x] Consolidated sidebar navigation (41 → 21 items via hub pattern)
+- [x] Per-page quick actions on Home page (rotate, delete, extract, insert from thumbnails)
 
 ### Integrations
 
@@ -65,3 +67,57 @@ Here are high-value additions (grouped by "users actually want this"):
 - [ ] ~~Watch folder (drop PDFs into a directory → auto process)~~ — Skipped: requires background threads, not Streamlit-friendly
 - [ ] ~~S3 / MinIO / NAS import/export~~ — Skipped: requires cloud SDK dependencies
 - [x] Share link / download bundle (single ZIP with outputs + manifest)
+
+---
+
+## Next Up
+
+### Viewing & annotation
+
+- [ ] In-app PDF viewer (render pages inline with zoom/pan)
+- [ ] Annotation overlay (sticky notes, highlights, freehand drawings)
+- [ ] Side-by-side view (view two PDFs next to each other for manual comparison)
+- [ ] Dark mode PDF rendering (invert colors for comfortable reading)
+
+### Page manipulation
+
+- [ ] Page size mix report (detect mixed page sizes and offer to normalize)
+- [ ] Split by page size (separate landscape vs portrait into two PDFs)
+- [ ] Duplicate pages (duplicate selected pages N times for print multiples)
+- [ ] Replace page (swap a page with one from another PDF or an image)
+
+### Content & data
+
+- [ ] Table extraction to CSV/Excel (camelot / tabula)
+- [ ] PDF to Markdown (structured conversion preserving headings/lists)
+- [ ] Summarize PDF (LLM-powered summary via OpenAI/Ollama integration)
+- [ ] Barcode/QR detection (find and decode barcodes on pages)
+- [ ] Link extractor (list all hyperlinks with page numbers)
+
+### Accessibility & compliance
+
+- [ ] PDF/A conversion (archival-compliant format)
+- [ ] Accessibility checker (flag missing alt text, reading order, tag structure)
+- [ ] Add alt text to images (tag embedded images for screen readers)
+- [ ] Language tagging (set document language metadata for compliance)
+
+### Workflow & productivity
+
+- [ ] Preset templates (save common operation chains, e.g. "invoice prep")
+- [ ] Compare & merge (three-way merge: base + two versions)
+- [ ] Scheduled batch (folder watch rule that auto-processes new files)
+- [ ] Operation recipes (export/import pipeline configs as JSON for team sharing)
+
+### Output & sharing
+
+- [ ] Print-ready preflight (check bleed, color space, resolution, fonts embedded)
+- [ ] PDF portfolio (combine multiple PDFs into a portfolio container)
+- [ ] Email result (send processed PDF via SMTP directly from the app)
+- [ ] Cloud export (upload result to Google Drive / Dropbox / S3)
+
+### Performance & scale
+
+- [ ] Streaming processing (handle 1000+ page PDFs without loading all into memory)
+- [ ] Parallel OCR (OCR pages concurrently for large documents)
+- [ ] Incremental thumbnails (generate thumbnails on scroll instead of upfront)
+- [ ] File size analyzer (breakdown of what's consuming space: images, fonts, metadata)

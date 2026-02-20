@@ -809,6 +809,7 @@ def render_home() -> None:
             if st.button("Rotate 90°", key=f"home_rot90_{name}", use_container_width=True):
                 try:
                     result = rotate_pages(raw_for_actions, 90, pages_1based=selected_pages or None)
+                    st.session_state.pop(f"home_qa_thumbs_{name}", None)
                     st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_rotated90.pdf")
                     st.rerun()
                 except Exception as e:
@@ -817,6 +818,7 @@ def render_home() -> None:
             if st.button("Rotate 180°", key=f"home_rot180_{name}", use_container_width=True):
                 try:
                     result = rotate_pages(raw_for_actions, 180, pages_1based=selected_pages or None)
+                    st.session_state.pop(f"home_qa_thumbs_{name}", None)
                     st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_rotated180.pdf")
                     st.rerun()
                 except Exception as e:
@@ -825,6 +827,7 @@ def render_home() -> None:
             if st.button("Delete selected", key=f"home_del_{name}", use_container_width=True, disabled=not selected_pages):
                 try:
                     result = delete_pages(raw_for_actions, selected_pages)
+                    st.session_state.pop(f"home_qa_thumbs_{name}", None)
                     st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_deleted.pdf")
                     st.rerun()
                 except Exception as e:
@@ -833,6 +836,7 @@ def render_home() -> None:
             if st.button("Extract selected", key=f"home_ext_{name}", use_container_width=True, disabled=not selected_pages):
                 try:
                     result = extract_pages(raw_for_actions, selected_pages)
+                    st.session_state.pop(f"home_qa_thumbs_{name}", None)
                     st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_extracted.pdf")
                     st.rerun()
                 except Exception as e:
@@ -842,23 +846,104 @@ def render_home() -> None:
                 try:
                     last_sel = max(selected_pages)
                     result = insert_pages(raw_for_actions, insert_after=last_sel, count=1)
+                    st.session_state.pop(f"home_qa_thumbs_{name}", None)
                     st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_inserted.pdf")
                     st.rerun()
                 except Exception as e:
                     st.error(str(e))
 
-        # Show download button for quick action result
+        # ── Drag-and-drop reorder ──────────────────────────────────
+        n_pages_home = len(thumbs)
+        if n_pages_home > 1:
+            with st.expander("Reorder pages"):
+                if _HAS_SORTABLES and n_pages_home <= 100:
+                    st.write("Drag to reorder pages:")
+                    page_labels = [f"Page {i}" for i in range(1, n_pages_home + 1)]
+                    sorted_labels = sort_items(page_labels, key=f"home_dnd_sort_{name}")
+                    new_order_dnd = [int(lbl.replace("Page ", "")) for lbl in sorted_labels]
+                    if st.button("Apply reorder", key=f"home_dnd_apply_{name}"):
+                        try:
+                            with st.spinner("Reordering pages..."):
+                                result = reorder_pages(raw_for_actions, new_order_dnd)
+                            st.session_state.pop(f"home_qa_thumbs_{name}", None)
+                            st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_reordered.pdf")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(str(e))
+                else:
+                    st.write("Enter new page order as comma-separated numbers (e.g. `3,1,2`):")
+                    reorder_text = st.text_input(
+                        "New order",
+                        value=",".join(str(i) for i in range(1, n_pages_home + 1)),
+                        key=f"home_reorder_text_{name}",
+                    )
+                    if st.button("Apply reorder", key=f"home_reorder_apply_{name}"):
+                        try:
+                            with st.spinner("Reordering pages..."):
+                                order = [int(x.strip()) for x in reorder_text.split(",") if x.strip()]
+                                result = reorder_pages(raw_for_actions, order)
+                            st.session_state.pop(f"home_qa_thumbs_{name}", None)
+                            st.session_state[f"home_qa_result_{name}"] = (result, f"{name}_reordered.pdf")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(str(e))
+
+        # ── Before / after preview for quick-action result ─────────
         qa_result = st.session_state.get(f"home_qa_result_{name}")
         if qa_result:
             res_data, res_fname = qa_result
             st.success(f"Result ready — {bytes_size(len(res_data))}")
-            st.download_button(
-                "Download result",
-                data=res_data,
-                file_name=res_fname,
-                mime="application/pdf",
-                key=f"home_qa_dl_{name}",
-            )
+
+            # Generate / cache result thumbnails
+            thumbs_key = f"home_qa_thumbs_{name}"
+            if thumbs_key not in st.session_state:
+                try:
+                    st.session_state[thumbs_key] = render_page_thumbnails(res_data, max_dim=200, dpi=72)
+                except Exception:
+                    st.session_state[thumbs_key] = []
+            res_thumbs = st.session_state[thumbs_key]
+
+            col_orig, col_result = st.columns(2)
+            _PREVIEW_MAX = 12
+            _PREVIEW_COLS = 4
+
+            with col_orig:
+                st.markdown("**Original**")
+                orig_show = thumbs[:_PREVIEW_MAX]
+                ocols = st.columns(_PREVIEW_COLS)
+                for tidx, (pno, png) in enumerate(orig_show):
+                    with ocols[tidx % _PREVIEW_COLS]:
+                        st.image(png, caption=f"P{pno}", use_container_width=True)
+                if len(thumbs) > _PREVIEW_MAX:
+                    st.caption(f"… and {len(thumbs) - _PREVIEW_MAX} more page(s)")
+
+            with col_result:
+                st.markdown("**Result**")
+                if res_thumbs:
+                    res_show = res_thumbs[:_PREVIEW_MAX]
+                    rcols = st.columns(_PREVIEW_COLS)
+                    for tidx, (pno, png) in enumerate(res_show):
+                        with rcols[tidx % _PREVIEW_COLS]:
+                            st.image(png, caption=f"P{pno}", use_container_width=True)
+                    if len(res_thumbs) > _PREVIEW_MAX:
+                        st.caption(f"… and {len(res_thumbs) - _PREVIEW_MAX} more page(s)")
+                else:
+                    st.info("Preview not available.")
+
+            dl_col, dismiss_col = st.columns(2)
+            with dl_col:
+                st.download_button(
+                    "Download result",
+                    data=res_data,
+                    file_name=res_fname,
+                    mime="application/pdf",
+                    key=f"home_qa_dl_{name}",
+                )
+            with dismiss_col:
+                if st.button("Dismiss", key=f"home_qa_dismiss_{name}"):
+                    st.session_state.pop(f"home_qa_result_{name}", None)
+                    st.session_state.pop(f"home_qa_thumbs_{name}", None)
+                    st.rerun()
 
 
 # ── Tool rendering helpers ────────────────────────────────────────────────────
