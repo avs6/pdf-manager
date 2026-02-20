@@ -10,76 +10,125 @@ from pdf_ops import (
     PDFOpError,
     add_page_numbers,
     add_text_stamp,
+    audit_pdf,
+    booklet_impose,
     compress_pdf_best_effort,
+    crop_pages,
     decrypt_pdf,
     delete_pages,
+    diff_pdfs,
     encrypt_pdf,
+    extract_embedded_images,
     extract_pages,
     extract_text,
     fill_form_fields,
+    get_bookmarks,
     get_metadata,
     images_to_pdf,
     insert_pages,
+    interleave_pdfs,
     list_form_fields,
     merge_pdfs,
+    nup_pages,
     ocr_to_searchable_pdf,
     page_count,
     pdf_to_images,
+    redact_text,
     reorder_pages,
     render_page_thumbnails,
+    resize_pages,
     rotate_pages,
+    sanitize_pdf,
+    search_text_in_pdf,
+    set_bookmarks,
     set_metadata,
     split_all_pages,
     split_by_ranges,
     watermark_pdf,
 )
 
-_VERSION = "0.3.0"
+_VERSION = "0.4.0"
 
 st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4")
 
-# ── Custom CSS theme ──────────────────────────────────────────────────────────
+# ── Tool group definitions ────────────────────────────────────────────────────
+TOOL_GROUPS = {
+    "Combine & Split": {
+        "📎 Merge & Interleave": "merge",
+        "✂️ Split": "split",
+    },
+    "Page Tools": {
+        "📄 Edit Pages": "edit",
+        "🔲 Crop": "crop",
+        "📐 Resize": "resize",
+        "📑 Extract Pages": "extract",
+        "🔢 Page Numbers": "pagenum",
+        "🖼️ Thumbnails": "pages",
+    },
+    "Layout": {
+        "📰 N-up (Multi-page)": "nup",
+        "📖 Booklet": "booklet",
+    },
+    "Content": {
+        "📝 Extract Text": "text",
+        "🔍 OCR": "ocr",
+        "🔎 Search": "search",
+        "██ Redact": "redact",
+        "📋 Forms": "forms",
+        "🔖 Bookmarks": "bookmarks",
+        "💧 Watermark / Stamp": "watermark",
+        "🖼️ Extract Images": "extractimg",
+    },
+    "Convert": {
+        "🖼️ PDF → Images": "pdf2img",
+        "📄 Images → PDF": "img2pdf",
+    },
+    "Review": {
+        "📊 Diff / Compare": "diff",
+        "📋 Audit Report": "audit",
+    },
+    "Security & Cleanup": {
+        "🔒 Encrypt / Decrypt": "security",
+        "🧹 Sanitize": "sanitize",
+        "📊 Metadata": "meta",
+        "⚡ Optimize": "opt",
+    },
+    "Automation": {
+        "⚙️ Batch Operations": "batch",
+    },
+}
+
+# Build reverse lookup: tool_key -> display label
+_TOOL_KEY_TO_LABEL: Dict[str, str] = {}
+for _grp in TOOL_GROUPS.values():
+    for _label, _key in _grp.items():
+        _TOOL_KEY_TO_LABEL[_key] = _label
+
+# ── Custom CSS theme (Blue / Teal) ───────────────────────────────────────────
 st.markdown("""
 <style>
 /* ---------- Sidebar ---------- */
 section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #12141c 0%, #1a1d2b 100%);
+    background: linear-gradient(180deg, #0B1120 0%, #111827 100%);
 }
 section[data-testid="stSidebar"] .stMarkdown h1,
 section[data-testid="stSidebar"] .stMarkdown h2,
 section[data-testid="stSidebar"] .stMarkdown h3 {
-    color: #c0b8ff;
-}
-
-/* ---------- Tab bar ---------- */
-button[data-baseweb="tab"] {
-    font-weight: 600;
-    font-size: 0.85rem;
-    border-radius: 8px 8px 0 0;
-    padding: 0.55rem 1rem;
-    transition: background 0.2s, color 0.2s;
-}
-button[data-baseweb="tab"]:hover {
-    background: rgba(108,99,255,0.12);
-}
-button[data-baseweb="tab"][aria-selected="true"] {
-    background: rgba(108,99,255,0.18);
-    color: #9d95ff !important;
-    border-bottom: 2px solid #6C63FF;
+    color: #BAE6FD;
 }
 
 /* ---------- Primary buttons ---------- */
 .stButton > button[kind="primary"],
 .stButton > button[data-testid="stBaseButton-primary"] {
-    background: linear-gradient(135deg, #6C63FF 0%, #8B83FF 100%);
+    background: linear-gradient(135deg, #0EA5E9 0%, #06B6D4 100%);
     border: none;
-    box-shadow: 0 2px 8px rgba(108,99,255,0.3);
+    box-shadow: 0 2px 8px rgba(14,165,233,0.3);
     transition: transform 0.15s, box-shadow 0.15s;
 }
 .stButton > button[kind="primary"]:hover,
 .stButton > button[data-testid="stBaseButton-primary"]:hover {
     transform: translateY(-1px);
-    box-shadow: 0 4px 14px rgba(108,99,255,0.45);
+    box-shadow: 0 4px 14px rgba(14,165,233,0.45);
 }
 
 /* ---------- All buttons: rounder ---------- */
@@ -89,35 +138,35 @@ button[data-baseweb="tab"][aria-selected="true"] {
 
 /* ---------- Download buttons ---------- */
 .stDownloadButton > button {
-    border: 1px solid rgba(108,99,255,0.4);
-    color: #b0aaff;
+    border: 1px solid rgba(14,165,233,0.4);
+    color: #7DD3FC;
     transition: background 0.2s;
 }
 .stDownloadButton > button:hover {
-    background: rgba(108,99,255,0.15);
+    background: rgba(14,165,233,0.15);
 }
 
 /* ---------- File uploader ---------- */
 section[data-testid="stFileUploader"] {
-    border: 2px dashed rgba(108,99,255,0.35);
+    border: 2px dashed rgba(14,165,233,0.35);
     border-radius: 12px;
     padding: 0.5rem;
     transition: border-color 0.2s;
 }
 section[data-testid="stFileUploader"]:hover {
-    border-color: rgba(108,99,255,0.65);
+    border-color: rgba(14,165,233,0.65);
 }
 
 /* ---------- Expander ---------- */
 details[data-testid="stExpander"] {
-    border: 1px solid rgba(108,99,255,0.2);
+    border: 1px solid rgba(14,165,233,0.2);
     border-radius: 10px;
 }
 
-/* ---------- Info card used in sidebar ---------- */
+/* ---------- Info card ---------- */
 .file-info-card {
-    background: rgba(108,99,255,0.08);
-    border: 1px solid rgba(108,99,255,0.22);
+    background: rgba(14,165,233,0.08);
+    border: 1px solid rgba(14,165,233,0.22);
     border-radius: 10px;
     padding: 0.65rem 0.85rem;
     margin-bottom: 0.5rem;
@@ -126,7 +175,7 @@ details[data-testid="stExpander"] {
 }
 .file-info-card .fname {
     font-weight: 700;
-    color: #c0b8ff;
+    color: #BAE6FD;
     word-break: break-all;
 }
 .file-info-card .fmeta {
@@ -150,7 +199,7 @@ details[data-testid="stExpander"] {
     font-size: 2rem;
     font-weight: 800;
     margin: 0;
-    background: linear-gradient(135deg, #6C63FF, #b8b3ff);
+    background: linear-gradient(135deg, #0EA5E9, #BAE6FD);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
 }
@@ -162,8 +211,8 @@ details[data-testid="stExpander"] {
 .brand-header .ver {
     display: inline-block;
     font-size: 0.65rem;
-    background: rgba(108,99,255,0.18);
-    color: #9d95ff;
+    background: rgba(14,165,233,0.18);
+    color: #7DD3FC;
     padding: 1px 8px;
     border-radius: 6px;
     margin-left: 0.5rem;
@@ -179,16 +228,58 @@ details[data-testid="stExpander"] {
 }
 .metric-card {
     flex: 1;
-    background: rgba(108,99,255,0.07);
-    border: 1px solid rgba(108,99,255,0.2);
+    background: rgba(14,165,233,0.07);
+    border: 1px solid rgba(14,165,233,0.2);
     border-radius: 10px;
     padding: 0.75rem 1rem;
     text-align: center;
 }
 .metric-card .label { font-size: 0.75rem; color: #888; }
-.metric-card .value { font-size: 1.3rem; font-weight: 700; color: #c0b8ff; }
+.metric-card .value { font-size: 1.3rem; font-weight: 700; color: #BAE6FD; }
 .metric-card .delta-good { color: #2ecc71; font-size: 0.85rem; font-weight: 600; }
 .metric-card .delta-bad  { color: #e74c3c; font-size: 0.85rem; font-weight: 600; }
+
+/* ---------- Sidebar nav buttons ---------- */
+div[data-testid="stSidebar"] .nav-btn button {
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    padding: 0.35rem 0.75rem;
+    font-size: 0.85rem;
+    border-radius: 6px;
+    transition: background 0.15s;
+}
+div[data-testid="stSidebar"] .nav-btn button:hover {
+    background: rgba(14,165,233,0.12);
+}
+div[data-testid="stSidebar"] .nav-active button {
+    background: rgba(14,165,233,0.18) !important;
+    color: #38BDF8 !important;
+    font-weight: 600;
+}
+
+/* ---------- Thumbnail grid ---------- */
+.thumb-grid {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+}
+.thumb-cell {
+    text-align: center;
+}
+.thumb-cell img {
+    border-radius: 6px;
+    border: 1px solid rgba(14,165,233,0.2);
+    max-width: 100%;
+}
+.thumb-caption {
+    font-size: 0.72rem;
+    color: #7DD3FC;
+    margin-top: 0.2rem;
+    word-break: break-all;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -250,47 +341,94 @@ def bytes_size(n: int) -> str:
     return f"{x:.1f} TB"
 
 
-# ── Branded header ────────────────────────────────────────────────────────────
-st.markdown(f"""
-<div class="brand-header">
-    <h1>PDF Manager <span class="ver">v{_VERSION}</span></h1>
-    <div class="tagline">Local-first PDF toolkit &mdash; no uploads, no tracking, no compromises</div>
-</div>
-""", unsafe_allow_html=True)
+# ── Session state defaults ────────────────────────────────────────────────────
+if "active_tool" not in st.session_state:
+    st.session_state["active_tool"] = "home"
+
+
+def set_tool(key: str) -> None:
+    st.session_state["active_tool"] = key
+
 
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
-    st.header("Upload")
+    # Branding
+    st.markdown(f"""
+    <div class="brand-header">
+        <h1>PDF Manager <span class="ver">v{_VERSION}</span></h1>
+        <div class="tagline">Local-first PDF toolkit</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    # Home button
+    active = st.session_state["active_tool"]
+    home_type = "primary" if active == "home" else "secondary"
+    if st.button("🏠 Home", type=home_type, key="nav_home", use_container_width=True):
+        set_tool("home")
+        st.rerun()
+
+    st.markdown("---")
+
+    # Tool group navigation
+    for group_name, tools in TOOL_GROUPS.items():
+        with st.expander(group_name, expanded=True):
+            for label, key in tools.items():
+                btn_type = "primary" if active == key else "secondary"
+                if st.button(label, type=btn_type, key=f"nav_{key}", use_container_width=True):
+                    set_tool(key)
+                    st.rerun()
+
+
+# ── Main area ─────────────────────────────────────────────────────────────────
+active_tool = st.session_state["active_tool"]
+
+
+# ── Home view ─────────────────────────────────────────────────────────────────
+def render_home() -> None:
+    st.markdown(f"""
+    <div class="brand-header">
+        <h1>PDF Manager <span class="ver">v{_VERSION}</span></h1>
+        <div class="tagline">Local-first PDF toolkit &mdash; no uploads, no tracking, no compromises</div>
+    </div>
+    """, unsafe_allow_html=True)
+
     uploaded = st.file_uploader(
         "Upload one or more PDFs",
         type=["pdf"],
         accept_multiple_files=True,
+        key="home_upload",
     )
 
+    if not uploaded:
+        st.info("Upload PDF(s) to begin. Then select a tool from the sidebar.")
+        return
+
+    # Store in session for tools
+    st.session_state["pdfs"] = [(f.name, f.getvalue()) for f in uploaded]
+
     # File info cards
-    if uploaded:
-        st.markdown("#### Uploaded files")
-        for f in uploaded:
-            raw = f.getvalue()
-            size_str = bytes_size(len(raw))
-            # Try to get page count
-            try:
-                n = page_count(raw)
-                pages_str = f"{n} page{'s' if n != 1 else ''}"
-            except Exception:
-                pages_str = "? pages"
-            # Check encryption
-            try:
-                from pypdf import PdfReader as _PR
-                _r = _PR(io.BytesIO(raw))
-                is_enc = _r.is_encrypted
-            except Exception:
-                is_enc = False
-            enc_badge = (
-                '<span class="badge badge-lock">Encrypted</span>'
-                if is_enc
-                else '<span class="badge badge-ok">Open</span>'
-            )
+    st.markdown("#### Uploaded files")
+    card_cols = st.columns(min(len(uploaded), 4))
+    for idx, f in enumerate(uploaded):
+        raw = f.getvalue()
+        size_str = bytes_size(len(raw))
+        try:
+            n = page_count(raw)
+            pages_str = f"{n} page{'s' if n != 1 else ''}"
+        except Exception:
+            pages_str = "? pages"
+        try:
+            from pypdf import PdfReader as _PR
+            _r = _PR(io.BytesIO(raw))
+            is_enc = _r.is_encrypted
+        except Exception:
+            is_enc = False
+        enc_badge = (
+            '<span class="badge badge-lock">Encrypted</span>'
+            if is_enc
+            else '<span class="badge badge-ok">Open</span>'
+        )
+        with card_cols[idx % len(card_cols)]:
             st.markdown(f"""
             <div class="file-info-card">
                 <div class="fname">{f.name}</div>
@@ -298,60 +436,54 @@ with st.sidebar:
             </div>
             """, unsafe_allow_html=True)
 
-    st.divider()
-    st.caption("Tip: For merge, the upload order matters. You can re-order in the Merge tool too.")
+    # Auto-thumbnail grid
+    st.markdown("#### Page previews")
+    _AUTO_THUMB_CAP = 20
+    for f in uploaded:
+        raw = f.getvalue()
+        cache_key = f"auto_thumbs::{f.name}"
+        if cache_key not in st.session_state:
+            try:
+                with st.spinner(f"Generating thumbnails for {f.name}..."):
+                    thumbs = render_page_thumbnails(raw, max_dim=200, dpi=72)
+                st.session_state[cache_key] = thumbs
+            except Exception:
+                st.session_state[cache_key] = []
 
-if not uploaded:
-    st.info("Upload PDF(s) from the sidebar to begin.")
-    st.stop()
+        thumbs = st.session_state[cache_key]
+        if not thumbs:
+            continue
 
-# Cache uploaded bytes in session
-st.session_state.pdfs = [(f.name, f.getvalue()) for f in uploaded]
-pdf_map: Dict[str, bytes] = dict(st.session_state.pdfs)
-pdf_names = list(pdf_map.keys())
+        show = thumbs[:_AUTO_THUMB_CAP]
+        remaining = len(thumbs) - _AUTO_THUMB_CAP
 
-tabs = st.tabs(
-    [
-        "Merge",
-        "Split",
-        "Extract",
-        "Edit Pages",
-        "Pages (Thumbnails)",
-        "OCR",
-        "Forms",
-        "Watermark / Stamp",
-        "Metadata",
-        "Encrypt / Decrypt",
-        "Optimize",
-        "PDF to Images",
-        "Images to PDF",
-        "Extract Text",
-        "Page Numbers",
-        "Batch",
-    ]
-)
+        st.caption(f"**{f.name}** — {len(thumbs)} page(s)")
+        cols = st.columns(5)
+        for tidx, (pno, png) in enumerate(show):
+            with cols[tidx % 5]:
+                st.image(png, caption=f"Page {pno}", use_container_width=True)
 
-(
-    tab_merge,
-    tab_split,
-    tab_extract,
-    tab_edit,
-    tab_pages,
-    tab_ocr,
-    tab_forms,
-    tab_watermark,
-    tab_meta,
-    tab_security,
-    tab_opt,
-    tab_pdf2img,
-    tab_img2pdf,
-    tab_text,
-    tab_pagenum,
-    tab_batch,
-) = tabs
+        if remaining > 0:
+            st.caption(f"+{remaining} more page(s) not shown")
 
-# ---------- MERGE ----------
-with tab_merge:
+
+# ── Tool rendering helpers ────────────────────────────────────────────────────
+
+def _get_pdfs() -> Tuple[Dict[str, bytes], List[str]]:
+    """Return (pdf_map, pdf_names) from session state, or stop if none."""
+    pdfs = st.session_state.get("pdfs", [])
+    if not pdfs:
+        st.warning("No PDFs uploaded. Go to **Home** to upload files first.")
+        st.stop()
+    pdf_map: Dict[str, bytes] = dict(pdfs)
+    pdf_names = list(pdf_map.keys())
+    return pdf_map, pdf_names
+
+
+# ── Tool: Merge ───────────────────────────────────────────────────────────────
+def render_merge() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Merge PDFs")
     st.write("Combine multiple PDFs into one.")
 
@@ -394,8 +526,49 @@ with tab_merge:
             except Exception as e:
                 st.error(str(e))
 
-# ---------- SPLIT ----------
-with tab_split:
+    st.divider()
+    st.markdown("### Interleave two PDFs")
+    st.write("Interleave pages: A1, B1, A2, B2, ...")
+
+    if len(pdf_names) < 2:
+        st.info("Upload at least two PDFs to use interleave.")
+    else:
+        col_ia, col_ib = st.columns(2)
+        with col_ia:
+            interleave_a = st.selectbox("PDF A", options=pdf_names, key="interleave_a")
+        with col_ib:
+            interleave_b = st.selectbox("PDF B", options=[n for n in pdf_names if n != interleave_a] or pdf_names, key="interleave_b")
+
+        col_pa, col_pb = st.columns(2)
+        with col_pa:
+            pw_ia = st.text_input("PDF A password", type="password", key="interleave_pw_a")
+        with col_pb:
+            pw_ib = st.text_input("PDF B password", type="password", key="interleave_pw_b")
+
+        if st.button("Interleave", type="primary", key="interleave_btn"):
+            try:
+                with st.spinner("Interleaving PDFs..."):
+                    result = interleave_pdfs(
+                        pdf_map[interleave_a],
+                        pdf_map[interleave_b],
+                        password_a=pw_ia or None,
+                        password_b=pw_ib or None,
+                    )
+                st.success(f"Interleaved - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download interleaved PDF",
+                    data=result,
+                    file_name="interleaved.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
+# ── Tool: Split ──────────────────────────────────────────────────────────────
+def render_split() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Split PDF")
     base_name = st.selectbox("Choose a PDF to split", options=pdf_names, key="split_pdf")
     base_bytes = pdf_map[base_name]
@@ -443,8 +616,11 @@ with tab_split:
             except Exception as e:
                 st.error(str(e))
 
-# ---------- EXTRACT ----------
-with tab_extract:
+
+# ── Tool: Extract Pages ──────────────────────────────────────────────────────
+def render_extract() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Extract Pages")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="extract_pdf")
     base_bytes = pdf_map[base_name]
@@ -477,8 +653,11 @@ with tab_extract:
         except Exception as e:
             st.error(str(e))
 
-# ---------- EDIT PAGES ----------
-with tab_edit:
+
+# ── Tool: Edit Pages ─────────────────────────────────────────────────────────
+def render_edit() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Edit Pages (delete / reorder / rotate / insert)")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="edit_pdf")
     base_bytes = pdf_map[base_name]
@@ -603,8 +782,111 @@ with tab_edit:
             except Exception as e:
                 st.error(str(e))
 
-# ---------- PAGES (THUMBNAILS) ----------
-with tab_pages:
+
+# ── Tool: Crop ────────────────────────────────────────────────────────────────
+def render_crop() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Crop Pages")
+    st.write("Trim margins from PDF pages (values in points; 72 pt = 1 inch).")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="crop_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="crop_pw")
+
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        crop_left = st.number_input("Left (pt)", min_value=0.0, value=0.0, step=1.0, key="crop_left")
+    with col2:
+        crop_top = st.number_input("Top (pt)", min_value=0.0, value=0.0, step=1.0, key="crop_top")
+    with col3:
+        crop_right = st.number_input("Right (pt)", min_value=0.0, value=0.0, step=1.0, key="crop_right")
+    with col4:
+        crop_bottom = st.number_input("Bottom (pt)", min_value=0.0, value=0.0, step=1.0, key="crop_bottom")
+
+    crop_pages_text = st.text_input("Pages to crop (blank = all)", value="", key="crop_pages")
+
+    if st.button("Crop pages", type="primary", key="crop_btn"):
+        try:
+            with st.spinner("Cropping pages..."):
+                sel_pages = parse_pages_list(crop_pages_text) if crop_pages_text.strip() else None
+                result = crop_pages(
+                    base_bytes,
+                    left=float(crop_left),
+                    top=float(crop_top),
+                    right=float(crop_right),
+                    bottom=float(crop_bottom),
+                    pages=sel_pages,
+                    password=pw or None,
+                )
+            st.success(f"Cropped - {bytes_size(len(result))}")
+            st.download_button(
+                "Download cropped PDF",
+                data=result,
+                file_name=f"{base_name}_cropped.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Page Numbers ───────────────────────────────────────────────────────
+def render_pagenum() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Add Page Numbers")
+    st.write("Add page numbers to every page of a PDF.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pagenum_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="pagenum_pw")
+
+    position = st.selectbox(
+        "Position",
+        ["bottom-center", "bottom-left", "bottom-right", "top-center", "top-left", "top-right"],
+        key="pagenum_pos",
+    )
+    fmt_str = st.text_input("Format string", value="Page {n} of {total}", key="pagenum_fmt")
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        pn_font_size = st.number_input("Font size", min_value=6, max_value=48, value=10, step=1, key="pagenum_fs")
+    with col2:
+        pn_margin = st.number_input("Margin (points)", min_value=10.0, max_value=200.0, value=36.0, step=1.0, key="pagenum_margin")
+    with col3:
+        pn_start = st.number_input("Start number", min_value=0, max_value=9999, value=1, step=1, key="pagenum_start")
+
+    pn_color_hex = st.color_picker("Number color", value="#000000", key="pagenum_color")
+    pn_color = tuple(int(pn_color_hex.lstrip("#")[i:i+2], 16) / 255.0 for i in (0, 2, 4))
+
+    if st.button("Add page numbers", type="primary", key="pagenum_btn"):
+        try:
+            with st.spinner("Adding page numbers..."):
+                result = add_page_numbers(
+                    base_bytes,
+                    position=position,
+                    format_str=fmt_str,
+                    font_size=int(pn_font_size),
+                    margin=float(pn_margin),
+                    start_num=int(pn_start),
+                    color=pn_color,
+                    password=pw or None,
+                )
+            st.success(f"Page numbers added - {bytes_size(len(result))}")
+            st.download_button(
+                "Download PDF",
+                data=result,
+                file_name=f"{base_name}_numbered.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Thumbnails ─────────────────────────────────────────────────────────
+def render_pages() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Pages: thumbnails + selection")
 
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="thumb_pdf")
@@ -689,8 +971,47 @@ with tab_pages:
                 except Exception as e:
                     st.error(str(e))
 
-# ---------- OCR ----------
-with tab_ocr:
+
+# ── Tool: Extract Text ───────────────────────────────────────────────────────
+def render_text() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Extract Text")
+    st.write("Extract text content from PDF pages.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="text_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="text_pw")
+    pages_text = st.text_input("Pages (blank = all)", value="", key="text_pages")
+
+    if st.button("Extract text", type="primary", key="text_btn"):
+        try:
+            with st.spinner("Extracting text..."):
+                sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
+                page_texts = extract_text(base_bytes, password=pw or None, pages=sel_pages)
+
+            st.success(f"Extracted text from {len(page_texts)} page(s).")
+
+            all_text = ""
+            for pno, txt in page_texts:
+                st.markdown(f"**Page {pno}**")
+                st.text_area(f"Page {pno} text", value=txt, height=200, key=f"text_page_{pno}")
+                all_text += f"--- Page {pno} ---\n{txt}\n\n"
+
+            st.download_button(
+                "Download as .txt",
+                data=all_text.encode("utf-8"),
+                file_name=f"{base_name}_text.txt",
+                mime="text/plain",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: OCR ────────────────────────────────────────────────────────────────
+def render_ocr() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("OCR: make scanned PDFs searchable")
 
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="ocr_pdf")
@@ -715,24 +1036,68 @@ with tab_ocr:
             st.error(str(e))
             st.info("Tip: ensure Tesseract is installed and on PATH (or configured).")
 
-# ---------- FORMS ----------
-with tab_forms:
+
+# ── Tool: Redact ─────────────────────────────────────────────────────────────
+def render_redact() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Redact Text")
+    st.warning("Redaction permanently removes content from the PDF. This cannot be undone.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="redact_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="redact_pw")
+
+    redact_search = st.text_input("Text to redact", value="", key="redact_search")
+    redact_pages_text = st.text_input("Pages (blank = all)", value="", key="redact_pages")
+
+    if st.button("Apply redactions", type="primary", key="redact_btn"):
+        try:
+            if not redact_search.strip():
+                raise PDFOpError("Enter text to redact.")
+            with st.spinner("Applying redactions..."):
+                sel_pages = parse_pages_list(redact_pages_text) if redact_pages_text.strip() else None
+                result, count = redact_text(
+                    base_bytes,
+                    search_text=redact_search,
+                    pages=sel_pages,
+                    password=pw or None,
+                )
+            if count == 0:
+                st.info("No occurrences found. PDF unchanged.")
+            else:
+                st.success(f"Redacted {count} occurrence(s).")
+                st.download_button(
+                    "Download redacted PDF",
+                    data=result,
+                    file_name=f"{base_name}_redacted.pdf",
+                    mime="application/pdf",
+                )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Forms ──────────────────────────────────────────────────────────────
+def render_forms() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Forms: fill + flatten")
 
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="form_pdf")
     base_bytes = pdf_map[base_name]
     pw = st.text_input("Password (if encrypted)", type="password", key="form_pw")
 
+    form_fields_key = f"form_fields::{base_name}"
     if st.button("Load form fields"):
         try:
             with st.spinner("Reading form fields..."):
                 fields = list_form_fields(base_bytes, password=pw or None)
-            st.session_state["form_fields"] = fields
+            st.session_state[form_fields_key] = fields
             st.success(f"Found {len(fields)} field(s).")
         except Exception as e:
             st.error(str(e))
 
-    fields = st.session_state.get("form_fields", {})
+    fields = st.session_state.get(form_fields_key, {})
     if fields:
         st.caption("Edit values below, then Fill or Fill+Flatten.")
         edited: Dict[str, str] = {}
@@ -755,8 +1120,86 @@ with tab_forms:
             except Exception as e:
                 st.error(str(e))
 
-# ---------- WATERMARK / STAMP ----------
-with tab_watermark:
+
+# ── Tool: Bookmarks ──────────────────────────────────────────────────────────
+def render_bookmarks() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Bookmarks / Table of Contents")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="bm_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="bm_pw")
+
+    bm_key = f"bookmarks::{base_name}"
+    if st.button("Load bookmarks", key="bm_load_btn"):
+        try:
+            with st.spinner("Reading bookmarks..."):
+                toc = get_bookmarks(base_bytes, password=pw or None)
+            st.session_state[bm_key] = toc
+            if toc:
+                st.success(f"Found {len(toc)} bookmark(s).")
+            else:
+                st.info("No bookmarks found in this PDF.")
+        except Exception as e:
+            st.error(str(e))
+
+    toc = st.session_state.get(bm_key, [])
+
+    if toc or st.session_state.get(bm_key) is not None:
+        st.markdown("#### Edit bookmarks")
+        st.caption("Level 1 = top-level. Levels can only increase by 1 at a time.")
+
+        edited_toc: list[list] = []
+        for idx, entry in enumerate(toc):
+            col_l, col_t, col_p, col_d = st.columns([1, 4, 1, 1])
+            with col_l:
+                level = st.number_input("Lvl", min_value=1, max_value=10, value=int(entry[0]), step=1, key=f"bm_lvl_{idx}")
+            with col_t:
+                title = st.text_input("Title", value=str(entry[1]), key=f"bm_title_{idx}")
+            with col_p:
+                page = st.number_input("Page", min_value=1, value=int(entry[2]), step=1, key=f"bm_page_{idx}")
+            with col_d:
+                delete = st.checkbox("Del", key=f"bm_del_{idx}")
+            if not delete:
+                edited_toc.append([level, title, page])
+
+        st.markdown("#### Add new bookmark")
+        col_nl, col_nt, col_np = st.columns([1, 4, 1])
+        with col_nl:
+            new_level = st.number_input("Level", min_value=1, max_value=10, value=1, step=1, key="bm_new_lvl")
+        with col_nt:
+            new_title = st.text_input("Title", value="", key="bm_new_title")
+        with col_np:
+            new_page = st.number_input("Page", min_value=1, value=1, step=1, key="bm_new_page")
+
+        if st.button("Add entry", key="bm_add_btn"):
+            if new_title.strip():
+                edited_toc.append([int(new_level), new_title.strip(), int(new_page)])
+                st.session_state[bm_key] = edited_toc
+                st.rerun()
+            else:
+                st.warning("Title cannot be empty.")
+
+        if st.button("Save bookmarks", type="primary", key="bm_save_btn"):
+            try:
+                with st.spinner("Saving bookmarks..."):
+                    result = set_bookmarks(base_bytes, edited_toc, password=pw or None)
+                st.success(f"Bookmarks saved - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_bookmarked.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
+# ── Tool: Watermark / Stamp ──────────────────────────────────────────────────
+def render_watermark() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Watermark / Text Stamp")
     base_name = st.selectbox("Base PDF", options=pdf_names, key="wm_base")
     base_bytes = pdf_map[base_name]
@@ -795,6 +1238,8 @@ with tab_watermark:
         x = st.number_input("X (points)", min_value=0.0, value=72.0, step=1.0)
         y = st.number_input("Y (points)", min_value=0.0, value=72.0, step=1.0)
         opacity = st.slider("Opacity", min_value=0.0, max_value=1.0, value=0.4)
+        stamp_color_hex = st.color_picker("Text color", value="#000000", key="stamp_color")
+        stamp_color = tuple(int(stamp_color_hex.lstrip("#")[i:i+2], 16) / 255.0 for i in (0, 2, 4))
 
         if st.button("Apply text stamp"):
             try:
@@ -806,6 +1251,7 @@ with tab_watermark:
                         x=float(x),
                         y=float(y),
                         opacity=float(opacity),
+                        color=stamp_color,
                         password=pw_base or None,
                     )
                 st.success(f"Stamped - {bytes_size(len(result))}")
@@ -818,8 +1264,204 @@ with tab_watermark:
             except Exception as e:
                 st.error(str(e))
 
-# ---------- METADATA ----------
-with tab_meta:
+
+# ── Tool: PDF to Images ──────────────────────────────────────────────────────
+def render_pdf2img() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("PDF to Images")
+    st.write("Convert PDF pages to PNG or JPG images.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pdf2img_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="pdf2img_pw")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        img_format = st.selectbox("Image format", ["PNG", "JPG"], key="pdf2img_fmt")
+    with col2:
+        img_dpi = st.slider("DPI", min_value=72, max_value=600, value=150, step=10, key="pdf2img_dpi")
+
+    pages_text = st.text_input("Pages (blank = all)", value="", key="pdf2img_pages")
+
+    if st.button("Convert to images", type="primary", key="pdf2img_btn"):
+        try:
+            with st.spinner("Converting pages to images..."):
+                sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
+                images = pdf_to_images(
+                    base_bytes,
+                    format=img_format.lower(),
+                    dpi=int(img_dpi),
+                    pages=sel_pages,
+                    password=pw or None,
+                )
+                z = to_zip_bytes(images)
+            st.success(f"Converted {len(images)} page(s) - ZIP {bytes_size(len(z))}")
+            st.download_button(
+                "Download ZIP",
+                data=z,
+                file_name=f"{base_name}_images.zip",
+                mime="application/zip",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Images to PDF ──────────────────────────────────────────────────────
+def render_img2pdf() -> None:
+    st.subheader("Images to PDF")
+    st.write("Combine images into a single PDF.")
+
+    img_files = st.file_uploader(
+        "Upload images",
+        type=["png", "jpg", "jpeg", "bmp", "tiff", "webp"],
+        accept_multiple_files=True,
+        key="img2pdf_upload",
+    )
+
+    if img_files:
+        img_names = [f.name for f in img_files]
+        img_order = st.multiselect(
+            "Image order (drag to reorder)",
+            options=img_names,
+            default=img_names,
+            key="img2pdf_order",
+        )
+        img_page_size = st.selectbox("Page size", ["auto", "a4", "letter"], key="img2pdf_size")
+
+        if st.button("Create PDF", type="primary", key="img2pdf_btn"):
+            try:
+                with st.spinner("Creating PDF from images..."):
+                    img_map = {f.name: f.getvalue() for f in img_files}
+                    ordered = [(n, img_map[n]) for n in img_order if n in img_map]
+                    if not ordered:
+                        raise PDFOpError("No images selected.")
+                    result = images_to_pdf(ordered, page_size=img_page_size)
+                st.success(f"Created PDF - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name="images_combined.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+    else:
+        st.info("Upload one or more images to begin.")
+
+
+# ── Tool: Security ───────────────────────────────────────────────────────────
+def render_security() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Encrypt / Decrypt")
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="sec_pdf")
+    base_bytes = pdf_map[base_name]
+
+    action = st.radio("Action", ["Encrypt", "Decrypt"], horizontal=True)
+
+    if action == "Encrypt":
+        existing_pw = st.text_input("Existing password (if encrypted already)", type="password", key="sec_existing_pw")
+        user_pw = st.text_input("New user password", type="password", key="sec_user_pw")
+        owner_pw = st.text_input("New owner password (optional)", type="password", key="sec_owner_pw")
+
+        with st.expander("Permissions"):
+            perm_print = st.checkbox("Allow printing", value=True, key="perm_print")
+            perm_copy = st.checkbox("Allow copying", value=True, key="perm_copy")
+            perm_modify = st.checkbox("Allow modifying", value=True, key="perm_modify")
+            perm_fill = st.checkbox("Allow form fill", value=True, key="perm_fill")
+
+        if st.button("Encrypt", type="primary"):
+            try:
+                with st.spinner("Encrypting PDF..."):
+                    perms = {
+                        "print": perm_print,
+                        "copy": perm_copy,
+                        "modify": perm_modify,
+                        "fill_form": perm_fill,
+                    }
+                    result = encrypt_pdf(
+                        base_bytes,
+                        user_password=user_pw,
+                        owner_password=owner_pw or None,
+                        password=existing_pw or None,
+                        permissions=perms,
+                    )
+                st.success(f"Encrypted - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_encrypted.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+    else:
+        pw = st.text_input("Current password", type="password", key="sec_decrypt_pw")
+        if st.button("Decrypt", type="primary"):
+            try:
+                with st.spinner("Decrypting PDF..."):
+                    result = decrypt_pdf(base_bytes, password=pw)
+                st.success(f"Decrypted - {bytes_size(len(result))}")
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_decrypted.pdf",
+                    mime="application/pdf",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
+# ── Tool: Sanitize ───────────────────────────────────────────────────────────
+def render_sanitize() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Sanitize PDF")
+    st.write("Remove potentially sensitive or dangerous content from a PDF.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="sanitize_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="sanitize_pw")
+
+    san_metadata = st.checkbox("Strip metadata (title, author, dates, etc.)", value=True, key="san_meta")
+    san_js = st.checkbox("Strip JavaScript and actions", value=True, key="san_js")
+    san_embedded = st.checkbox("Strip embedded files and XML metadata", value=True, key="san_embedded")
+
+    if st.button("Sanitize", type="primary", key="sanitize_btn"):
+        try:
+            with st.spinner("Sanitizing PDF..."):
+                result = sanitize_pdf(
+                    base_bytes,
+                    strip_metadata=san_metadata,
+                    strip_js=san_js,
+                    strip_embedded=san_embedded,
+                    password=pw or None,
+                )
+            removed = []
+            if san_metadata:
+                removed.append("metadata")
+            if san_js:
+                removed.append("JavaScript/actions")
+            if san_embedded:
+                removed.append("embedded files")
+            summary = ", ".join(removed) if removed else "nothing"
+            st.success(f"Sanitized ({summary}) - {bytes_size(len(result))}")
+            st.download_button(
+                "Download sanitized PDF",
+                data=result,
+                file_name=f"{base_name}_sanitized.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Metadata ───────────────────────────────────────────────────────────
+def render_meta() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
     st.subheader("Metadata")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="meta_pdf")
     base_bytes = pdf_map[base_name]
@@ -873,56 +1515,11 @@ with tab_meta:
             except Exception as e:
                 st.error(str(e))
 
-# ---------- SECURITY ----------
-with tab_security:
-    st.subheader("Encrypt / Decrypt")
-    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="sec_pdf")
-    base_bytes = pdf_map[base_name]
 
-    action = st.radio("Action", ["Encrypt", "Decrypt"], horizontal=True)
+# ── Tool: Optimize ───────────────────────────────────────────────────────────
+def render_opt() -> None:
+    pdf_map, pdf_names = _get_pdfs()
 
-    if action == "Encrypt":
-        existing_pw = st.text_input("Existing password (if encrypted already)", type="password", key="sec_existing_pw")
-        user_pw = st.text_input("New user password", type="password", key="sec_user_pw")
-        owner_pw = st.text_input("New owner password (optional)", type="password", key="sec_owner_pw")
-
-        if st.button("Encrypt", type="primary"):
-            try:
-                with st.spinner("Encrypting PDF..."):
-                    result = encrypt_pdf(
-                        base_bytes,
-                        user_password=user_pw,
-                        owner_password=owner_pw or None,
-                        password=existing_pw or None,
-                    )
-                st.success(f"Encrypted - {bytes_size(len(result))}")
-                st.download_button(
-                    "Download PDF",
-                    data=result,
-                    file_name=f"{base_name}_encrypted.pdf",
-                    mime="application/pdf",
-                )
-            except Exception as e:
-                st.error(str(e))
-
-    else:
-        pw = st.text_input("Current password", type="password", key="sec_decrypt_pw")
-        if st.button("Decrypt", type="primary"):
-            try:
-                with st.spinner("Decrypting PDF..."):
-                    result = decrypt_pdf(base_bytes, password=pw)
-                st.success(f"Decrypted - {bytes_size(len(result))}")
-                st.download_button(
-                    "Download PDF",
-                    data=result,
-                    file_name=f"{base_name}_decrypted.pdf",
-                    mime="application/pdf",
-                )
-            except Exception as e:
-                st.error(str(e))
-
-# ---------- OPTIMIZE ----------
-with tab_opt:
     st.subheader("Optimize (best-effort)")
     st.write("Attempts to reduce size / clean PDF streams using PyMuPDF save optimization.")
     base_name = st.selectbox("Choose a PDF", options=pdf_names, key="opt_pdf")
@@ -976,169 +1573,11 @@ with tab_opt:
         except Exception as e:
             st.error(str(e))
 
-# ---------- PDF TO IMAGES ----------
-with tab_pdf2img:
-    st.subheader("PDF to Images")
-    st.write("Convert PDF pages to PNG or JPG images.")
 
-    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pdf2img_pdf")
-    base_bytes = pdf_map[base_name]
-    pw = st.text_input("Password (if encrypted)", type="password", key="pdf2img_pw")
+# ── Tool: Batch ──────────────────────────────────────────────────────────────
+def render_batch() -> None:
+    pdf_map, pdf_names = _get_pdfs()
 
-    col1, col2 = st.columns(2)
-    with col1:
-        img_format = st.selectbox("Image format", ["PNG", "JPG"], key="pdf2img_fmt")
-    with col2:
-        img_dpi = st.slider("DPI", min_value=72, max_value=600, value=150, step=10, key="pdf2img_dpi")
-
-    pages_text = st.text_input("Pages (blank = all)", value="", key="pdf2img_pages")
-
-    if st.button("Convert to images", type="primary", key="pdf2img_btn"):
-        try:
-            with st.spinner("Converting pages to images..."):
-                sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
-                images = pdf_to_images(
-                    base_bytes,
-                    format=img_format.lower(),
-                    dpi=int(img_dpi),
-                    pages=sel_pages,
-                    password=pw or None,
-                )
-                z = to_zip_bytes(images)
-            st.success(f"Converted {len(images)} page(s) - ZIP {bytes_size(len(z))}")
-            st.download_button(
-                "Download ZIP",
-                data=z,
-                file_name=f"{base_name}_images.zip",
-                mime="application/zip",
-            )
-        except Exception as e:
-            st.error(str(e))
-
-# ---------- IMAGES TO PDF ----------
-with tab_img2pdf:
-    st.subheader("Images to PDF")
-    st.write("Combine images into a single PDF.")
-
-    img_files = st.file_uploader(
-        "Upload images",
-        type=["png", "jpg", "jpeg", "bmp", "tiff", "webp"],
-        accept_multiple_files=True,
-        key="img2pdf_upload",
-    )
-
-    if img_files:
-        img_names = [f.name for f in img_files]
-        img_order = st.multiselect(
-            "Image order (drag to reorder)",
-            options=img_names,
-            default=img_names,
-            key="img2pdf_order",
-        )
-        img_page_size = st.selectbox("Page size", ["auto", "a4", "letter"], key="img2pdf_size")
-
-        if st.button("Create PDF", type="primary", key="img2pdf_btn"):
-            try:
-                with st.spinner("Creating PDF from images..."):
-                    img_map = {f.name: f.getvalue() for f in img_files}
-                    ordered = [(n, img_map[n]) for n in img_order if n in img_map]
-                    if not ordered:
-                        raise PDFOpError("No images selected.")
-                    result = images_to_pdf(ordered, page_size=img_page_size)
-                st.success(f"Created PDF - {bytes_size(len(result))}")
-                st.download_button(
-                    "Download PDF",
-                    data=result,
-                    file_name="images_combined.pdf",
-                    mime="application/pdf",
-                )
-            except Exception as e:
-                st.error(str(e))
-    else:
-        st.info("Upload one or more images to begin.")
-
-# ---------- EXTRACT TEXT ----------
-with tab_text:
-    st.subheader("Extract Text")
-    st.write("Extract text content from PDF pages.")
-
-    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="text_pdf")
-    base_bytes = pdf_map[base_name]
-    pw = st.text_input("Password (if encrypted)", type="password", key="text_pw")
-    pages_text = st.text_input("Pages (blank = all)", value="", key="text_pages")
-
-    if st.button("Extract text", type="primary", key="text_btn"):
-        try:
-            with st.spinner("Extracting text..."):
-                sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
-                page_texts = extract_text(base_bytes, password=pw or None, pages=sel_pages)
-
-            st.success(f"Extracted text from {len(page_texts)} page(s).")
-
-            # Display per-page text
-            all_text = ""
-            for pno, txt in page_texts:
-                st.markdown(f"**Page {pno}**")
-                st.text_area(f"Page {pno} text", value=txt, height=200, key=f"text_page_{pno}")
-                all_text += f"--- Page {pno} ---\n{txt}\n\n"
-
-            st.download_button(
-                "Download as .txt",
-                data=all_text.encode("utf-8"),
-                file_name=f"{base_name}_text.txt",
-                mime="text/plain",
-            )
-        except Exception as e:
-            st.error(str(e))
-
-# ---------- PAGE NUMBERS ----------
-with tab_pagenum:
-    st.subheader("Add Page Numbers")
-    st.write("Add page numbers to every page of a PDF.")
-
-    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pagenum_pdf")
-    base_bytes = pdf_map[base_name]
-    pw = st.text_input("Password (if encrypted)", type="password", key="pagenum_pw")
-
-    position = st.selectbox(
-        "Position",
-        ["bottom-center", "bottom-left", "bottom-right", "top-center", "top-left", "top-right"],
-        key="pagenum_pos",
-    )
-    fmt_str = st.text_input("Format string", value="Page {n} of {total}", key="pagenum_fmt")
-
-    col1, col2, col3 = st.columns(3)
-    with col1:
-        pn_font_size = st.number_input("Font size", min_value=6, max_value=48, value=10, step=1, key="pagenum_fs")
-    with col2:
-        pn_margin = st.number_input("Margin (points)", min_value=10.0, max_value=200.0, value=36.0, step=1.0, key="pagenum_margin")
-    with col3:
-        pn_start = st.number_input("Start number", min_value=0, max_value=9999, value=1, step=1, key="pagenum_start")
-
-    if st.button("Add page numbers", type="primary", key="pagenum_btn"):
-        try:
-            with st.spinner("Adding page numbers..."):
-                result = add_page_numbers(
-                    base_bytes,
-                    position=position,
-                    format_str=fmt_str,
-                    font_size=int(pn_font_size),
-                    margin=float(pn_margin),
-                    start_num=int(pn_start),
-                    password=pw or None,
-                )
-            st.success(f"Page numbers added - {bytes_size(len(result))}")
-            st.download_button(
-                "Download PDF",
-                data=result,
-                file_name=f"{base_name}_numbered.pdf",
-                mime="application/pdf",
-            )
-        except Exception as e:
-            st.error(str(e))
-
-# ---------- BATCH OPERATIONS ----------
-with tab_batch:
     st.subheader("Batch Operations")
     st.write("Apply an operation to all uploaded PDFs at once.")
 
@@ -1148,7 +1587,6 @@ with tab_batch:
         key="batch_op",
     )
 
-    # Operation-specific options
     batch_opts: dict = {}
     if batch_op == "Add page numbers to all":
         batch_opts["position"] = st.selectbox(
@@ -1168,12 +1606,13 @@ with tab_batch:
         batch_opts["opacity"] = st.slider("Opacity", 0.0, 1.0, 0.4, key="batch_wm_op")
 
     if st.button("Run batch operation", type="primary", key="batch_btn"):
+        pdfs = st.session_state.get("pdfs", [])
         results: list[tuple[str, bytes]] = []
         errors: list[str] = []
         progress = st.progress(0, text="Processing...")
 
-        for idx, (name, data) in enumerate(st.session_state.pdfs):
-            progress.progress((idx) / len(st.session_state.pdfs), text=f"Processing {name}...")
+        for idx, (name, data) in enumerate(pdfs):
+            progress.progress((idx) / len(pdfs), text=f"Processing {name}...")
             try:
                 if batch_op == "Optimize all":
                     out = compress_pdf_best_effort(data)
@@ -1221,3 +1660,386 @@ with tab_batch:
             )
         elif not errors:
             st.info("No files to process.")
+
+
+# ── Tool: Extract Embedded Images ─────────────────────────────────────────────
+def render_extractimg() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Extract Embedded Images")
+    st.write("Extract all images embedded in a PDF at their original resolution.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="extractimg_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="extractimg_pw")
+
+    if st.button("Extract images", type="primary", key="extractimg_btn"):
+        try:
+            with st.spinner("Extracting embedded images..."):
+                images = extract_embedded_images(base_bytes, password=pw or None)
+            if not images:
+                st.info("No embedded images found in this PDF.")
+            else:
+                st.success(f"Found {len(images)} image(s).")
+                # Show preview of first few
+                preview_count = min(len(images), 12)
+                cols = st.columns(4)
+                for idx in range(preview_count):
+                    fname, img_data = images[idx]
+                    with cols[idx % 4]:
+                        st.image(img_data, caption=fname, use_container_width=True)
+
+                if len(images) > preview_count:
+                    st.caption(f"+{len(images) - preview_count} more image(s) in ZIP")
+
+                z = to_zip_bytes(images)
+                st.download_button(
+                    "Download all images as ZIP",
+                    data=z,
+                    file_name=f"{base_name}_images.zip",
+                    mime="application/zip",
+                )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Resize ─────────────────────────────────────────────────────────────
+def render_resize() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Resize Pages")
+    st.write("Resize PDF pages to a standard paper size.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="resize_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="resize_pw")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        target_size = st.selectbox(
+            "Target size",
+            ["A4", "Letter", "Legal", "A3", "A5"],
+            key="resize_target",
+        )
+    with col2:
+        resize_mode = st.selectbox(
+            "Mode",
+            ["fit", "crop", "expand"],
+            format_func=lambda x: {
+                "fit": "Fit (scale to fit, preserve aspect ratio)",
+                "crop": "Crop (fill target, may clip edges)",
+                "expand": "Expand (add whitespace, no upscale)",
+            }[x],
+            key="resize_mode",
+        )
+
+    resize_pages_text = st.text_input("Pages (blank = all)", value="", key="resize_pages")
+
+    if st.button("Resize", type="primary", key="resize_btn"):
+        try:
+            with st.spinner("Resizing pages..."):
+                sel_pages = parse_pages_list(resize_pages_text) if resize_pages_text.strip() else None
+                result = resize_pages(
+                    base_bytes,
+                    target_size=target_size.lower(),
+                    mode=resize_mode,
+                    pages=sel_pages,
+                    password=pw or None,
+                )
+            st.success(f"Resized to {target_size} - {bytes_size(len(result))}")
+            st.download_button(
+                "Download resized PDF",
+                data=result,
+                file_name=f"{base_name}_resized.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: N-up ───────────────────────────────────────────────────────────────
+def render_nup() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("N-up (Multiple Pages Per Sheet)")
+    st.write("Arrange multiple PDF pages onto a single sheet.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="nup_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="nup_pw")
+
+    n_up = st.selectbox(
+        "Pages per sheet",
+        [2, 4, 6, 9],
+        format_func=lambda x: {
+            2: "2-up (1x2, landscape)",
+            4: "4-up (2x2)",
+            6: "6-up (2x3)",
+            9: "9-up (3x3)",
+        }[x],
+        key="nup_count",
+    )
+
+    if st.button("Create N-up PDF", type="primary", key="nup_btn"):
+        try:
+            with st.spinner("Creating N-up layout..."):
+                result = nup_pages(base_bytes, n_up=n_up, password=pw or None)
+            st.success(f"N-up layout created - {bytes_size(len(result))}")
+            st.download_button(
+                "Download N-up PDF",
+                data=result,
+                file_name=f"{base_name}_{n_up}up.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Booklet ────────────────────────────────────────────────────────────
+def render_booklet() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Booklet Imposition")
+    st.write("Reorder pages for saddle-stitch booklet printing. Print double-sided, fold in half, and staple.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="booklet_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="booklet_pw")
+
+    try:
+        n = page_count(base_bytes, password=pw or None)
+        st.caption(f"Pages: {n} (will be padded to {n + (4 - n % 4) % 4} for booklet)")
+    except Exception:
+        pass
+
+    if st.button("Create booklet", type="primary", key="booklet_btn"):
+        try:
+            with st.spinner("Creating booklet layout..."):
+                result = booklet_impose(base_bytes, password=pw or None)
+            st.success(f"Booklet created - {bytes_size(len(result))}")
+            st.download_button(
+                "Download booklet PDF",
+                data=result,
+                file_name=f"{base_name}_booklet.pdf",
+                mime="application/pdf",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Search ─────────────────────────────────────────────────────────────
+def render_search() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Full-text Search")
+    st.write("Search for text across all uploaded PDFs.")
+
+    search_query = st.text_input("Search text", value="", key="search_query")
+
+    if st.button("Search", type="primary", key="search_btn"):
+        if not search_query.strip():
+            st.warning("Enter text to search for.")
+            return
+
+        total_matches = 0
+        with st.spinner("Searching..."):
+            for name in pdf_names:
+                try:
+                    results = search_text_in_pdf(
+                        pdf_map[name],
+                        search_text=search_query,
+                    )
+                    if results:
+                        file_matches = sum(r["matches"] for r in results)
+                        total_matches += file_matches
+                        with st.expander(f"**{name}** — {file_matches} match(es) on {len(results)} page(s)", expanded=True):
+                            for r in results:
+                                st.markdown(f"**Page {r['page']}** — {r['matches']} match(es)")
+                                for snippet in r["snippets"]:
+                                    highlighted = snippet.replace(
+                                        search_query,
+                                        f"**{search_query}**",
+                                    )
+                                    st.markdown(f"  > {highlighted}")
+                except Exception as e:
+                    st.error(f"{name}: {e}")
+
+        if total_matches == 0:
+            st.info("No matches found.")
+        else:
+            st.success(f"Found {total_matches} total match(es) across all files.")
+
+
+# ── Tool: Diff / Compare ─────────────────────────────────────────────────────
+def render_diff() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Diff / Compare PDFs")
+    st.write("Compare two PDFs and see text differences per page.")
+
+    if len(pdf_names) < 2:
+        st.info("Upload at least two PDFs to compare.")
+        return
+
+    col1, col2 = st.columns(2)
+    with col1:
+        pdf_a = st.selectbox("PDF A", options=pdf_names, key="diff_a")
+    with col2:
+        pdf_b = st.selectbox("PDF B", options=[n for n in pdf_names if n != pdf_a] or pdf_names, key="diff_b")
+
+    col_pa, col_pb = st.columns(2)
+    with col_pa:
+        pw_a = st.text_input("PDF A password", type="password", key="diff_pw_a")
+    with col_pb:
+        pw_b = st.text_input("PDF B password", type="password", key="diff_pw_b")
+
+    if st.button("Compare", type="primary", key="diff_btn"):
+        try:
+            with st.spinner("Comparing PDFs..."):
+                result = diff_pdfs(
+                    pdf_map[pdf_a],
+                    pdf_map[pdf_b],
+                    password_a=pw_a or None,
+                    password_b=pw_b or None,
+                )
+
+            st.markdown(f"**PDF A:** {pdf_a} ({result['pages_a']} pages) | **PDF B:** {pdf_b} ({result['pages_b']} pages)")
+
+            identical = sum(1 for d in result["page_diffs"] if d["status"] == "identical")
+            changed = sum(1 for d in result["page_diffs"] if d["status"] == "changed")
+            added = sum(1 for d in result["page_diffs"] if d["status"] == "added_in_b")
+            removed = sum(1 for d in result["page_diffs"] if d["status"] == "removed_in_b")
+
+            st.markdown(
+                f"Identical: **{identical}** | Changed: **{changed}** | "
+                f"Only in A: **{removed}** | Only in B: **{added}**"
+            )
+
+            for d in result["page_diffs"]:
+                if d["status"] == "identical":
+                    continue
+                icon = {"changed": "🔄", "added_in_b": "➕", "removed_in_b": "➖"}.get(d["status"], "❓")
+                with st.expander(f"{icon} Page {d['page']} — {d['changes']}"):
+                    if d["status"] == "changed":
+                        col_a, col_b = st.columns(2)
+                        with col_a:
+                            st.markdown("**PDF A text:**")
+                            st.text_area("A", value=d["text_a"], height=200, key=f"diff_a_{d['page']}", disabled=True)
+                        with col_b:
+                            st.markdown("**PDF B text:**")
+                            st.text_area("B", value=d["text_b"], height=200, key=f"diff_b_{d['page']}", disabled=True)
+                    elif d["status"] == "added_in_b":
+                        st.text_area("PDF B text", value=d["text_b"], height=200, key=f"diff_added_{d['page']}", disabled=True)
+                    elif d["status"] == "removed_in_b":
+                        st.text_area("PDF A text", value=d["text_a"], height=200, key=f"diff_removed_{d['page']}", disabled=True)
+
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Audit Report ───────────────────────────────────────────────────────
+def render_audit() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Audit Report")
+    st.write("Generate a detailed report about a PDF's properties.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="audit_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="audit_pw")
+
+    if st.button("Generate report", type="primary", key="audit_btn"):
+        try:
+            with st.spinner("Analyzing PDF..."):
+                report = audit_pdf(base_bytes, password=pw or None)
+
+            st.markdown(f"### Report for **{base_name}**")
+
+            # Summary metrics
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.metric("Pages", report.get("page_count", "?"))
+            with col2:
+                file_size = report.get("file_size")
+                st.metric("File Size", bytes_size(file_size) if file_size else "?")
+            with col3:
+                st.metric("Images", report.get("embedded_images", "?"))
+            with col4:
+                st.metric("Bookmarks", report.get("bookmarks", "?"))
+
+            # Encryption
+            enc_status = "Encrypted" if report.get("encrypted") else "Not encrypted"
+            st.markdown(f"**Encryption:** {enc_status}")
+
+            # Forms
+            if "has_forms" in report:
+                if report["has_forms"]:
+                    st.markdown(f"**Forms:** Yes ({report.get('form_field_count', '?')} fields)")
+                else:
+                    st.markdown("**Forms:** No")
+
+            # Page sizes
+            page_sizes = report.get("page_sizes_sample", [])
+            if page_sizes:
+                with st.expander("Page sizes (first 10)", expanded=False):
+                    for idx, size in enumerate(page_sizes):
+                        st.caption(f"Page {idx + 1}: {size}")
+
+            # Metadata
+            meta = report.get("metadata", {})
+            if meta:
+                with st.expander("Metadata", expanded=True):
+                    st.json(meta)
+            else:
+                st.caption("No metadata found.")
+
+            # Fonts
+            fonts = report.get("fonts", [])
+            if fonts:
+                with st.expander(f"Fonts ({len(fonts)})", expanded=False):
+                    for f in fonts:
+                        st.caption(f)
+
+            # Note
+            note = report.get("note")
+            if note:
+                st.info(note)
+
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Route to active tool ─────────────────────────────────────────────────────
+_TOOL_RENDERERS = {
+    "home": render_home,
+    "merge": render_merge,
+    "split": render_split,
+    "edit": render_edit,
+    "crop": render_crop,
+    "resize": render_resize,
+    "extract": render_extract,
+    "pagenum": render_pagenum,
+    "pages": render_pages,
+    "nup": render_nup,
+    "booklet": render_booklet,
+    "text": render_text,
+    "ocr": render_ocr,
+    "search": render_search,
+    "redact": render_redact,
+    "forms": render_forms,
+    "bookmarks": render_bookmarks,
+    "watermark": render_watermark,
+    "extractimg": render_extractimg,
+    "pdf2img": render_pdf2img,
+    "img2pdf": render_img2pdf,
+    "diff": render_diff,
+    "audit": render_audit,
+    "security": render_security,
+    "sanitize": render_sanitize,
+    "meta": render_meta,
+    "opt": render_opt,
+    "batch": render_batch,
+}
+
+renderer = _TOOL_RENDERERS.get(active_tool, render_home)
+renderer()

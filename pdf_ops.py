@@ -237,6 +237,7 @@ def encrypt_pdf(
     user_password: str,
     owner_password: Optional[str] = None,
     password: Optional[str] = None,
+    permissions: Optional[Dict[str, bool]] = None,
 ) -> bytes:
     if not user_password:
         raise PDFOpError("User password cannot be empty.")
@@ -244,7 +245,27 @@ def encrypt_pdf(
     writer = PdfWriter()
     for p in reader.pages:
         writer.add_page(p)
-    writer.encrypt(user_password=user_password, owner_password=owner_password)
+
+    from pypdf.constants import UserAccessPermissions as UAP
+    perms_flag = 0
+    if permissions:
+        flag_map = {
+            "print": UAP.PRINT,
+            "copy": UAP.EXTRACT,
+            "modify": UAP.MODIFY,
+            "fill_form": UAP.FILL_FORM_FIELDS,
+        }
+        for key, flag in flag_map.items():
+            if permissions.get(key, True):
+                perms_flag |= flag
+    else:
+        perms_flag = UAP.PRINT | UAP.EXTRACT | UAP.MODIFY | UAP.FILL_FORM_FIELDS
+
+    writer.encrypt(
+        user_password=user_password,
+        owner_password=owner_password,
+        permissions_flag=perms_flag,
+    )
     return _writer_to_bytes(writer)
 
 
@@ -290,6 +311,7 @@ def add_text_stamp(
     x: float = 36,
     y: float = 36,
     opacity: float = 0.6,
+    color: tuple[float, float, float] = (0, 0, 0),
     password: Optional[str] = None,
 ) -> bytes:
     """
@@ -309,10 +331,8 @@ def add_text_stamp(
             raise PDFOpError("Incorrect password for encrypted PDF.")
 
     for page in doc:
-        # draw text with opacity
-        # PyMuPDF uses a Shape for opacity
         shape = page.new_shape()
-        shape.insert_text((x, y), text, fontsize=font_size)
+        shape.insert_text((x, y), text, fontsize=font_size, color=color)
         shape.commit(opacity=max(0.0, min(1.0, opacity)))
 
     out = doc.tobytes()  # bytes
@@ -648,6 +668,7 @@ def add_page_numbers(
     font_size: int = 10,
     margin: float = 36,
     start_num: int = 1,
+    color: tuple[float, float, float] = (0, 0, 0),
     password: str | None = None,
 ) -> bytes:
     """
@@ -695,7 +716,7 @@ def add_page_numbers(
             x = (rect.width - text_len) / 2
 
         shape = page.new_shape()
-        shape.insert_text((x, y), text, fontsize=font_size)
+        shape.insert_text((x, y), text, fontsize=font_size, color=color)
         shape.commit()
 
     out = doc.tobytes()
@@ -746,3 +767,679 @@ def fill_form_fields(
     buf = io.BytesIO()
     writer.write(buf)
     return buf.getvalue()
+
+
+def crop_pages(
+    pdf_bytes: bytes,
+    left: float,
+    top: float,
+    right: float,
+    bottom: float,
+    pages: list[int] | None = None,
+    password: str | None = None,
+) -> bytes:
+    """
+    Crop pages by setting cropbox with margin offsets (in points).
+    pages: 1-based list; None = all pages.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    if pages is not None:
+        for p in pages:
+            if p < 1 or p > n:
+                doc.close()
+                raise PDFOpError(f"Page {p} out of range (1..{n})")
+        target = set(pages)
+    else:
+        target = set(range(1, n + 1))
+
+    for i in range(n):
+        if (i + 1) in target:
+            page = doc[i]
+            r = page.rect
+            new_left = left
+            new_top = top
+            new_right = r.width - right
+            new_bottom = r.height - bottom
+            if new_left >= new_right or new_top >= new_bottom:
+                doc.close()
+                raise PDFOpError(
+                    f"Crop margins too large for page {i + 1} "
+                    f"({r.width:.0f}x{r.height:.0f} pt)"
+                )
+            page.set_cropbox(fitz.Rect(new_left, new_top, new_right, new_bottom))
+
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def redact_text(
+    pdf_bytes: bytes,
+    search_text: str,
+    pages: list[int] | None = None,
+    password: str | None = None,
+) -> tuple[bytes, int]:
+    """
+    Redact (permanently remove) all occurrences of search_text.
+    Returns (modified_pdf_bytes, count_of_redactions).
+    """
+    if not search_text.strip():
+        raise PDFOpError("Search text cannot be empty.")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    if pages is not None:
+        for p in pages:
+            if p < 1 or p > n:
+                doc.close()
+                raise PDFOpError(f"Page {p} out of range (1..{n})")
+        target = set(pages)
+    else:
+        target = set(range(1, n + 1))
+
+    total_redactions = 0
+    for i in range(n):
+        if (i + 1) in target:
+            page = doc[i]
+            hits = page.search_for(search_text)
+            for rect in hits:
+                page.add_redact_annot(rect, fill=(0, 0, 0))
+                total_redactions += 1
+            if hits:
+                page.apply_redactions()
+
+    out = doc.tobytes(garbage=4)
+    doc.close()
+    return out, total_redactions
+
+
+def extract_embedded_images(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> list[tuple[str, bytes]]:
+    """
+    Extract all embedded images from a PDF.
+    Returns list of (filename, image_bytes) pairs, deduplicated by xref.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    seen_xrefs: set[int] = set()
+    results: list[tuple[str, bytes]] = []
+
+    for i in range(len(doc)):
+        page = doc[i]
+        img_list = page.get_image_list(full=True)
+        for img_info in img_list:
+            xref = img_info[0]
+            if xref in seen_xrefs:
+                continue
+            seen_xrefs.add(xref)
+            try:
+                extracted = doc.extract_image(xref)
+                if extracted:
+                    ext = extracted.get("ext", "png")
+                    img_bytes = extracted["image"]
+                    results.append((f"image_{xref}.{ext}", img_bytes))
+            except Exception:
+                continue
+
+    doc.close()
+    return results
+
+
+def get_bookmarks(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> list[list]:
+    """
+    Get table of contents / bookmarks.
+    Returns [[level, title, page], ...].
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    toc = doc.get_toc()
+    doc.close()
+    return toc
+
+
+def set_bookmarks(
+    pdf_bytes: bytes,
+    toc: list[list],
+    password: str | None = None,
+) -> bytes:
+    """
+    Set table of contents / bookmarks.
+    toc: [[level, title, page], ...] where level starts at 1.
+    """
+    # Validate TOC structure
+    if toc:
+        if toc[0][0] != 1:
+            raise PDFOpError("First bookmark must have level 1.")
+        prev_level = 0
+        for entry in toc:
+            level = entry[0]
+            if level < 1:
+                raise PDFOpError(f"Bookmark level must be >= 1, got {level}.")
+            if level > prev_level + 1:
+                raise PDFOpError(
+                    f"Bookmark level jumped from {prev_level} to {level}. "
+                    f"Can only increment by 1."
+                )
+            prev_level = level
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    doc.set_toc(toc)
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def sanitize_pdf(
+    pdf_bytes: bytes,
+    strip_metadata: bool = True,
+    strip_js: bool = True,
+    strip_embedded: bool = True,
+    password: str | None = None,
+) -> bytes:
+    """
+    Sanitize a PDF by removing metadata, JavaScript, and embedded files.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    if strip_metadata:
+        doc.set_metadata({})
+
+    if strip_js or strip_embedded:
+        doc.scrub()
+
+    out = doc.tobytes(garbage=4)
+    doc.close()
+    return out
+
+
+def interleave_pdfs(
+    pdf_a_bytes: bytes,
+    pdf_b_bytes: bytes,
+    password_a: str | None = None,
+    password_b: str | None = None,
+) -> bytes:
+    """
+    Interleave pages from two PDFs: A1, B1, A2, B2, ...
+    If unequal lengths, remaining pages from the longer PDF are appended.
+    """
+    reader_a = _read_pdf_bytes(pdf_a_bytes, password=password_a)
+    reader_b = _read_pdf_bytes(pdf_b_bytes, password=password_b)
+
+    writer = PdfWriter()
+    na = len(reader_a.pages)
+    nb = len(reader_b.pages)
+    max_len = max(na, nb)
+
+    for i in range(max_len):
+        if i < na:
+            writer.add_page(reader_a.pages[i])
+        if i < nb:
+            writer.add_page(reader_b.pages[i])
+
+    return _writer_to_bytes(writer)
+
+
+def resize_pages(
+    pdf_bytes: bytes,
+    target_size: str = "a4",
+    mode: str = "fit",
+    pages: list[int] | None = None,
+    password: str | None = None,
+) -> bytes:
+    """
+    Resize PDF pages to a standard paper size.
+    target_size: "a4", "letter", "legal", "a3", "a5"
+    mode: "fit" (scale content to fit), "crop" (crop to size), "expand" (add margins)
+    pages: 1-based list; None = all pages.
+    """
+    size_map = {
+        "a4": "a4",
+        "letter": "letter",
+        "legal": "legal",
+        "a3": "a3",
+        "a5": "a5",
+    }
+    if target_size.lower() not in size_map:
+        raise PDFOpError(f"Unknown target size: {target_size}. Use one of {list(size_map.keys())}")
+
+    target_w, target_h = fitz.paper_size(size_map[target_size.lower()])
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    if pages is not None:
+        for p in pages:
+            if p < 1 or p > n:
+                doc.close()
+                raise PDFOpError(f"Page {p} out of range (1..{n})")
+        target_pages = set(pages)
+    else:
+        target_pages = set(range(1, n + 1))
+
+    new_doc = fitz.open()
+    for i in range(n):
+        src_page = doc[i]
+        src_rect = src_page.rect
+
+        if (i + 1) not in target_pages:
+            new_doc.insert_pdf(doc, from_page=i, to_page=i)
+            continue
+
+        new_page = new_doc.new_page(width=target_w, height=target_h)
+
+        if mode == "fit":
+            scale_x = target_w / src_rect.width
+            scale_y = target_h / src_rect.height
+            scale = min(scale_x, scale_y)
+            offset_x = (target_w - src_rect.width * scale) / 2
+            offset_y = (target_h - src_rect.height * scale) / 2
+            dest_rect = fitz.Rect(
+                offset_x, offset_y,
+                offset_x + src_rect.width * scale,
+                offset_y + src_rect.height * scale,
+            )
+            new_page.show_pdf_page(dest_rect, doc, i)
+        elif mode == "crop":
+            new_page.show_pdf_page(new_page.rect, doc, i)
+        else:  # expand
+            scale = min(target_w / src_rect.width, target_h / src_rect.height, 1.0)
+            offset_x = (target_w - src_rect.width * scale) / 2
+            offset_y = (target_h - src_rect.height * scale) / 2
+            dest_rect = fitz.Rect(
+                offset_x, offset_y,
+                offset_x + src_rect.width * scale,
+                offset_y + src_rect.height * scale,
+            )
+            new_page.show_pdf_page(dest_rect, doc, i)
+
+    out = new_doc.tobytes()
+    new_doc.close()
+    doc.close()
+    return out
+
+
+def nup_pages(
+    pdf_bytes: bytes,
+    n_up: int = 2,
+    password: str | None = None,
+) -> bytes:
+    """
+    Arrange multiple pages per sheet (N-up imposition).
+    n_up: 2 (2-up), 4 (4-up), 6 (6-up), 9 (9-up)
+    """
+    valid_nup = {2: (2, 1), 4: (2, 2), 6: (3, 2), 9: (3, 3)}
+    if n_up not in valid_nup:
+        raise PDFOpError(f"n_up must be one of {list(valid_nup.keys())}")
+
+    cols, rows = valid_nup[n_up]
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n_pages = len(doc)
+    if n_up == 2:
+        out_w, out_h = fitz.paper_size("a4-l")  # landscape
+    else:
+        out_w, out_h = fitz.paper_size("a4")
+
+    cell_w = out_w / cols
+    cell_h = out_h / rows
+
+    new_doc = fitz.open()
+    pages_per_sheet = n_up
+
+    for sheet_start in range(0, n_pages, pages_per_sheet):
+        new_page = new_doc.new_page(width=out_w, height=out_h)
+
+        for slot in range(pages_per_sheet):
+            page_idx = sheet_start + slot
+            if page_idx >= n_pages:
+                break
+
+            col = slot % cols
+            row = slot // cols
+            x0 = col * cell_w
+            y0 = row * cell_h
+            dest_rect = fitz.Rect(x0, y0, x0 + cell_w, y0 + cell_h)
+
+            new_page.show_pdf_page(dest_rect, doc, page_idx)
+
+    out = new_doc.tobytes()
+    new_doc.close()
+    doc.close()
+    return out
+
+
+def booklet_impose(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> bytes:
+    """
+    Booklet imposition: reorder pages for saddle-stitch booklet printing.
+    Output has 2-up landscape pages arranged for double-sided printing
+    and folding.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n_pages = len(doc)
+    padded = n_pages
+    while padded % 4 != 0:
+        padded += 1
+
+    order: list[tuple[int, int]] = []
+    for i in range(padded // 2):
+        if i % 2 == 0:
+            left = padded - 1 - i
+            right = i
+        else:
+            left = i
+            right = padded - 1 - i
+        order.append((left, right))
+
+    out_w, out_h = fitz.paper_size("a4-l")
+    half_w = out_w / 2
+
+    new_doc = fitz.open()
+    for left_idx, right_idx in order:
+        new_page = new_doc.new_page(width=out_w, height=out_h)
+        left_rect = fitz.Rect(0, 0, half_w, out_h)
+        right_rect = fitz.Rect(half_w, 0, out_w, out_h)
+
+        if left_idx < n_pages:
+            new_page.show_pdf_page(left_rect, doc, left_idx)
+        if right_idx < n_pages:
+            new_page.show_pdf_page(right_rect, doc, right_idx)
+
+    out = new_doc.tobytes()
+    new_doc.close()
+    doc.close()
+    return out
+
+
+def search_text_in_pdf(
+    pdf_bytes: bytes,
+    search_text: str,
+    password: str | None = None,
+) -> list[dict]:
+    """
+    Search for text across all pages of a PDF.
+    Returns list of {page: int, matches: int, snippets: list[str]} dicts.
+    """
+    if not search_text.strip():
+        raise PDFOpError("Search text cannot be empty.")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    results: list[dict] = []
+    search_lower = search_text.lower()
+
+    for i in range(len(doc)):
+        page = doc[i]
+        text = page.get_text("text")
+        hits = page.search_for(search_text)
+
+        if hits:
+            snippets: list[str] = []
+            lines = text.split("\n")
+            for line in lines:
+                if search_lower in line.lower():
+                    snippet = line.strip()
+                    if len(snippet) > 200:
+                        snippet = snippet[:200] + "..."
+                    if snippet not in snippets:
+                        snippets.append(snippet)
+                    if len(snippets) >= 5:
+                        break
+
+            results.append({
+                "page": i + 1,
+                "matches": len(hits),
+                "snippets": snippets,
+            })
+
+    doc.close()
+    return results
+
+
+def diff_pdfs(
+    pdf_a_bytes: bytes,
+    pdf_b_bytes: bytes,
+    password_a: str | None = None,
+    password_b: str | None = None,
+) -> dict:
+    """
+    Compare two PDFs and return differences.
+    Returns {
+        "pages_a": int, "pages_b": int,
+        "page_diffs": [{page: int, status: str, text_a: str, text_b: str, changes: str}]
+    }
+    """
+    doc_a = fitz.open(stream=pdf_a_bytes, filetype="pdf")
+    if doc_a.is_encrypted:
+        if not password_a:
+            doc_a.close()
+            raise PDFOpError("PDF A is encrypted. Provide a password.")
+        if not doc_a.authenticate(password_a):
+            doc_a.close()
+            raise PDFOpError("Incorrect password for PDF A.")
+
+    doc_b = fitz.open(stream=pdf_b_bytes, filetype="pdf")
+    if doc_b.is_encrypted:
+        if not password_b:
+            doc_a.close()
+            doc_b.close()
+            raise PDFOpError("PDF B is encrypted. Provide a password.")
+        if not doc_b.authenticate(password_b):
+            doc_a.close()
+            doc_b.close()
+            raise PDFOpError("Incorrect password for PDF B.")
+
+    na = len(doc_a)
+    nb = len(doc_b)
+    max_pages = max(na, nb)
+
+    page_diffs: list[dict] = []
+    for i in range(max_pages):
+        if i >= na:
+            page_diffs.append({
+                "page": i + 1,
+                "status": "added_in_b",
+                "text_a": "",
+                "text_b": doc_b[i].get_text("text"),
+                "changes": "Page only exists in PDF B",
+            })
+        elif i >= nb:
+            page_diffs.append({
+                "page": i + 1,
+                "status": "removed_in_b",
+                "text_a": doc_a[i].get_text("text"),
+                "text_b": "",
+                "changes": "Page only exists in PDF A",
+            })
+        else:
+            text_a = doc_a[i].get_text("text")
+            text_b = doc_b[i].get_text("text")
+            if text_a == text_b:
+                page_diffs.append({
+                    "page": i + 1,
+                    "status": "identical",
+                    "text_a": "",
+                    "text_b": "",
+                    "changes": "",
+                })
+            else:
+                lines_a = set(text_a.splitlines())
+                lines_b = set(text_b.splitlines())
+                added = lines_b - lines_a
+                removed = lines_a - lines_b
+                summary_parts = []
+                if removed:
+                    summary_parts.append(f"{len(removed)} line(s) removed")
+                if added:
+                    summary_parts.append(f"{len(added)} line(s) added")
+                page_diffs.append({
+                    "page": i + 1,
+                    "status": "changed",
+                    "text_a": text_a,
+                    "text_b": text_b,
+                    "changes": "; ".join(summary_parts),
+                })
+
+    doc_a.close()
+    doc_b.close()
+
+    return {
+        "pages_a": na,
+        "pages_b": nb,
+        "page_diffs": page_diffs,
+    }
+
+
+def audit_pdf(
+    pdf_bytes: bytes,
+    password: str | None = None,
+) -> dict:
+    """
+    Generate an audit report for a PDF.
+    Returns dict with encryption, permissions, metadata, page count,
+    embedded files, fonts, etc.
+    """
+    report: dict = {}
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    report["encrypted"] = doc.is_encrypted
+    if doc.is_encrypted:
+        if password:
+            if not doc.authenticate(password):
+                doc.close()
+                raise PDFOpError("Incorrect password for encrypted PDF.")
+        else:
+            report["note"] = "Provide password to see full details."
+            report["page_count"] = "unknown (encrypted)"
+            doc.close()
+            return report
+
+    report["page_count"] = len(doc)
+    report["file_size"] = len(pdf_bytes)
+
+    meta = doc.metadata or {}
+    report["metadata"] = {k: v for k, v in meta.items() if v}
+
+    page_sizes: list[str] = []
+    for i in range(min(len(doc), 10)):
+        r = doc[i].rect
+        page_sizes.append(f"{r.width:.0f} x {r.height:.0f} pt")
+    report["page_sizes_sample"] = page_sizes
+
+    total_images = 0
+    seen_xrefs: set[int] = set()
+    for i in range(len(doc)):
+        for img_info in doc[i].get_image_list(full=True):
+            if img_info[0] not in seen_xrefs:
+                seen_xrefs.add(img_info[0])
+                total_images += 1
+    report["embedded_images"] = total_images
+
+    fonts: set[str] = set()
+    for i in range(min(len(doc), 20)):
+        for font_info in doc[i].get_fonts():
+            font_name = font_info[3]
+            if font_name:
+                fonts.add(font_name)
+    report["fonts"] = sorted(fonts)
+
+    toc = doc.get_toc()
+    report["bookmarks"] = len(toc)
+
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        if reader.is_encrypted and password:
+            reader.decrypt(password)
+        if reader.get_fields():
+            report["has_forms"] = True
+            report["form_field_count"] = len(reader.get_fields())
+        else:
+            report["has_forms"] = False
+    except Exception:
+        pass
+
+    doc.close()
+    return report
