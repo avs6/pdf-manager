@@ -6,8 +6,10 @@ import os
 import datetime
 import zipfile
 from typing import Dict, List, Tuple
-
+from pathlib import Path
+import streamlit.components.v1 as components
 import streamlit as st
+import hashlib
 
 try:
     from streamlit_sortables import sort_items
@@ -72,7 +74,74 @@ from pdf_ops import (
 
 _VERSION = "0.6.0"
 
+_ASSETS_DIR = Path(__file__).parent / "assets"
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+
+def _inject_assets() -> None:
+    # Load external CSS/JS if present
+    try:
+        with open("styles.css", "r", encoding="utf-8") as f:
+            st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+    except Exception:
+        pass
+
+    try:
+        with open("script.js", "r", encoding="utf-8") as f:
+            st.markdown(f"<script>{f.read()}</script>", unsafe_allow_html=True)
+    except Exception:
+        pass
+
+def _begin_shell() -> None:
+    st.markdown(
+        """
+        <div class="saas-shell">
+          <div class="saas-main">
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _end_shell() -> None:
+    st.markdown(
+        """
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
 st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4", initial_sidebar_state="expanded")
+st.markdown("""
+<style>
+
+/* Hide top right toolbar (includes Deploy) */
+[data-testid="stToolbar"] {
+    display: none !important;
+}
+
+/* Hide Streamlit header decoration */
+[data-testid="stDecoration"] {
+    display: none !important;
+}
+
+/* Hide footer */
+footer {
+    display: none !important;
+}
+
+/* Hide main menu (three dots) */
+#MainMenu {
+    visibility: hidden;
+}
+
+</style>
+""", unsafe_allow_html=True)
 
 # ── Pipeline operation definitions ────────────────────────────────────────────
 PIPELINE_OPS = {
@@ -100,6 +169,9 @@ TOOL_GROUPS = {
         "📑 Extract Pages": "extract",
         "📰 Layout": "layout",
     },
+    "Convert": {
+        "🔄 Convert Hub": "convert",
+    },
     "Content": {
         "📝 Text & OCR": "textocr",
         "🔎 Search": "search",
@@ -108,9 +180,6 @@ TOOL_GROUPS = {
         "🔖 Bookmarks": "bookmarks",
         "💧 Watermark / Stamp": "watermark",
         "🖼️ Extract Images": "extractimg",
-    },
-    "Convert": {
-        "🔄 Convert Hub": "convert",
     },
     "Review & Security": {
         "📊 Diff / Compare": "diff",
@@ -131,303 +200,33 @@ for _grp in TOOL_GROUPS.values():
         _TOOL_KEY_TO_LABEL[_key] = _label
 
 # ── Custom CSS theme (Blue / Teal — Glassmorphism) ───────────────────────────
-st.markdown("""
-<style>
-/* ---------- Hide Streamlit chrome ---------- */
-[data-testid="stStatusWidget"],
-[data-testid="stToolbar"],
-[data-testid="stDecoration"],
-#MainMenu, footer { display: none !important; }
-header[data-testid="stHeader"] { background: transparent !important; }
-/* Sidebar expand button – high z-index, visible colors on dark bg */
-[data-testid="collapsedControl"] {
-    z-index: 1000000 !important;
-    opacity: 1 !important;
-    visibility: visible !important;
-}
-[data-testid="collapsedControl"] button {
-    background: rgba(14, 165, 233, 0.25) !important;
-    border: 1px solid rgba(14, 165, 233, 0.5) !important;
-    border-radius: 8px !important;
-    color: #7DD3FC !important;
-}
-[data-testid="collapsedControl"] button:hover {
-    background: rgba(14, 165, 233, 0.4) !important;
-}
-[data-testid="collapsedControl"] svg line,
-[data-testid="collapsedControl"] svg polyline,
-[data-testid="collapsedControl"] svg path {
-    stroke: #7DD3FC !important;
-}
-.block-container { padding-top: 1.5rem !important; }
 
-/* ---------- Animated background ---------- */
-@keyframes bgShift {
-    0%   { background-position: 0% 50%; }
-    50%  { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
-}
-.stApp {
-    background: linear-gradient(135deg, #0B1120, #111827, #0c1631, #0d1a2d);
-    background-size: 400% 400%;
-    animation: bgShift 20s ease infinite;
-}
-
-/* ---------- Fade-in ---------- */
-@keyframes fadeInUp {
-    from { opacity: 0; transform: translateY(12px); }
-    to   { opacity: 1; transform: translateY(0); }
-}
-section.main .block-container {
-    animation: fadeInUp 0.5s ease-out;
-}
-
-/* ---------- Animated brand header ---------- */
-@keyframes gradientText {
-    0%   { background-position: 0% 50%; }
-    50%  { background-position: 100% 50%; }
-    100% { background-position: 0% 50%; }
-}
-.brand-header {
-    padding: 0.3rem 0 0.6rem 0;
-}
-.brand-header h1 {
-    font-size: 2rem;
-    font-weight: 800;
-    margin: 0;
-    background: linear-gradient(135deg, #0EA5E9, #38BDF8, #BAE6FD, #06B6D4, #0EA5E9);
-    background-size: 300% 300%;
-    animation: gradientText 4s ease infinite;
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-}
-.brand-header .tagline {
-    color: #888;
-    font-size: 0.88rem;
-    margin-top: 0.15rem;
-}
-.brand-header .ver {
-    display: inline-block;
-    font-size: 0.65rem;
-    background: rgba(14,165,233,0.18);
-    color: #7DD3FC;
-    padding: 1px 8px;
-    border-radius: 6px;
-    margin-left: 0.5rem;
-    vertical-align: middle;
-    font-weight: 600;
-}
-
-/* ---------- Enhanced sidebar ---------- */
-section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #060d1b 0%, #0B1120 40%, #111827 100%);
-    position: relative;
-}
-section[data-testid="stSidebar"]::after {
-    content: "";
-    position: absolute;
-    top: 0; left: 0; right: 0; bottom: 0;
-    background: radial-gradient(ellipse at 50% 0%, rgba(14,165,233,0.08) 0%, transparent 70%);
-    pointer-events: none;
-}
-section[data-testid="stSidebar"] .stMarkdown h1,
-section[data-testid="stSidebar"] .stMarkdown h2,
-section[data-testid="stSidebar"] .stMarkdown h3 {
-    color: #BAE6FD;
-}
-
-/* ---------- Glow buttons ---------- */
-@keyframes glowPulse {
-    0%, 100% { box-shadow: 0 0 4px rgba(14,165,233,0.3); }
-    50%      { box-shadow: 0 0 12px rgba(14,165,233,0.5); }
-}
-.stButton > button[kind="primary"],
-.stButton > button[data-testid="stBaseButton-primary"] {
-    background: linear-gradient(135deg, #0EA5E9 0%, #06B6D4 50%, #0EA5E9 100%);
-    background-size: 200% auto;
-    border: none;
-    box-shadow: 0 2px 8px rgba(14,165,233,0.3);
-    transition: transform 0.15s, box-shadow 0.15s, background-position 0.4s;
-}
-.stButton > button[kind="primary"]:hover,
-.stButton > button[data-testid="stBaseButton-primary"]:hover {
-    transform: translateY(-1px);
-    background-position: right center;
-    box-shadow: 0 4px 18px rgba(14,165,233,0.5);
-}
-
-/* ---------- All buttons: rounder ---------- */
-.stButton > button, .stDownloadButton > button {
-    border-radius: 8px;
-}
-
-/* ---------- Download buttons ---------- */
-.stDownloadButton > button {
-    border: 1px solid rgba(14,165,233,0.4);
-    color: #7DD3FC;
-    transition: background 0.2s;
-}
-.stDownloadButton > button:hover {
-    background: rgba(14,165,233,0.15);
-}
-
-/* ---------- Enhanced file uploader ---------- */
-section[data-testid="stFileUploader"] {
-    border: 2px dashed rgba(14,165,233,0.35);
-    border-radius: 12px;
-    padding: 0.5rem;
-    transition: border-color 0.3s, background 0.3s, box-shadow 0.3s;
-}
-section[data-testid="stFileUploader"]:hover {
-    border-color: rgba(14,165,233,0.7);
-    background: rgba(14,165,233,0.04);
-    box-shadow: 0 0 16px rgba(14,165,233,0.12);
-}
-
-/* ---------- Expander ---------- */
-details[data-testid="stExpander"] {
-    border: 1px solid rgba(14,165,233,0.2);
-    border-radius: 10px;
-}
-
-/* ---------- Glassmorphism cards ---------- */
-.file-info-card {
-    background: rgba(14,165,233,0.06);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(14,165,233,0.18);
-    border-radius: 12px;
-    padding: 0.65rem 0.85rem;
-    margin-bottom: 0.5rem;
-    font-size: 0.82rem;
-    line-height: 1.55;
-    transition: transform 0.2s, box-shadow 0.2s;
-}
-.file-info-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 20px rgba(14,165,233,0.2);
-}
-.file-info-card .fname {
-    font-weight: 700;
-    color: #BAE6FD;
-    word-break: break-all;
-}
-.file-info-card .fmeta {
-    color: #999;
-}
-.file-info-card .badge {
-    display: inline-block;
-    font-size: 0.7rem;
-    padding: 1px 7px;
-    border-radius: 6px;
-    font-weight: 600;
-}
-.badge-ok   { background: rgba(46,204,113,0.18); color: #2ecc71; }
-.badge-lock { background: rgba(231,76,60,0.18);  color: #e74c3c; }
-
-/* ---------- Metric cards with glassmorphism ---------- */
-.metric-row {
-    display: flex;
-    gap: 1rem;
-    margin: 0.5rem 0;
-}
-.metric-card {
-    flex: 1;
-    background: rgba(14,165,233,0.06);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(14,165,233,0.18);
-    border-radius: 12px;
-    padding: 0.75rem 1rem;
-    text-align: center;
-    transition: transform 0.2s, box-shadow 0.2s;
-}
-.metric-card:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 4px 20px rgba(14,165,233,0.2);
-}
-.metric-card .label { font-size: 0.75rem; color: #888; }
-.metric-card .value { font-size: 1.3rem; font-weight: 700; color: #BAE6FD; }
-.metric-card .delta-good { color: #2ecc71; font-size: 0.85rem; font-weight: 600; }
-.metric-card .delta-bad  { color: #e74c3c; font-size: 0.85rem; font-weight: 600; }
-
-/* ---------- Sidebar nav buttons ---------- */
-div[data-testid="stSidebar"] .nav-btn button {
-    width: 100%;
-    text-align: left;
-    border: none;
-    background: transparent;
-    padding: 0.35rem 0.75rem;
-    font-size: 0.85rem;
-    border-radius: 6px;
-    transition: background 0.15s;
-}
-div[data-testid="stSidebar"] .nav-btn button:hover {
-    background: rgba(14,165,233,0.12);
-}
-div[data-testid="stSidebar"] .nav-active button {
-    background: rgba(14,165,233,0.18) !important;
-    color: #38BDF8 !important;
-    font-weight: 600;
-    border-left: 3px solid #0EA5E9;
-    animation: glowPulse 2s ease-in-out infinite;
-}
-
-/* ---------- Glowing focus states ---------- */
-input:focus, textarea:focus, [data-baseweb="select"] [aria-expanded="true"] {
-    box-shadow: 0 0 0 3px rgba(14,165,233,0.25) !important;
-}
-
-/* ---------- Thumbnail grid ---------- */
-.thumb-grid {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 0.75rem;
-    margin-top: 0.5rem;
-}
-.thumb-cell {
-    text-align: center;
-}
-.thumb-cell img {
-    border-radius: 6px;
-    border: 1px solid rgba(14,165,233,0.2);
-    max-width: 100%;
-}
-.thumb-caption {
-    font-size: 0.72rem;
-    color: #7DD3FC;
-    margin-top: 0.2rem;
-    word-break: break-all;
-}
-
-/* ---------- Quick action ribbon ---------- */
-.ribbon-wrap {
-    display: flex;
-    gap: 0.75rem;
-    justify-content: center;
-    margin: 0.5rem 0 1.2rem 0;
-}
-.ribbon-wrap button {
-    border-radius: 999px !important;
-    background: linear-gradient(135deg, #0EA5E9 0%, #06B6D4 50%, #0EA5E9 100%) !important;
-    background-size: 200% auto !important;
-    border: none !important;
-    color: white !important;
-    font-weight: 600 !important;
-    padding: 0.5rem 1.5rem !important;
-    transition: transform 0.15s, box-shadow 0.2s, background-position 0.4s !important;
-    box-shadow: 0 2px 10px rgba(14,165,233,0.3) !important;
-}
-.ribbon-wrap button:hover {
-    transform: translateY(-2px) !important;
-    background-position: right center !important;
-    box-shadow: 0 4px 20px rgba(14,165,233,0.5) !important;
-}
-</style>
-""", unsafe_allow_html=True)
-
+_inject_assets()
+_begin_shell()
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+import hashlib
+import re
+def _bytes_sha1(data: bytes, n: int = 12) -> str:
+    return hashlib.sha1(data).hexdigest()[:n]
+
+def _uploaded_file_id(f) -> str:
+    # streamlit UploadedFile supports getvalue()
+    return _bytes_sha1(f.getvalue())
+
+def _safe_slug(s: str, max_len: int = 60) -> str:
+    s = re.sub(r"[^a-zA-Z0-9._-]+", "_", s).strip("_")
+    return s[:max_len] if len(s) > max_len else s
+
+def _stable_id(*parts: str, n: int = 10) -> str:
+    raw = "||".join(parts)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:n]
+
+def make_key(prefix: str, filename: str, pno: int, extra: str = "") -> str:
+    # prefix helps avoid collisions across sections (home/grid/sidebar/etc.)
+    slug = _safe_slug(filename)
+    sid = _stable_id(filename, str(pno), extra, prefix)
+    return f"{prefix}_{slug}_{pno}_{sid}"
 
 def parse_pages_list(text: str) -> List[int]:
     text = (text or "").strip()
@@ -664,7 +463,10 @@ with st.sidebar:
 
     # Tool group navigation
     for group_name, tools in TOOL_GROUPS.items():
-        with st.expander(group_name, expanded=True):
+        # auto-expand only the group that contains the active tool
+        contains_active = active in tools.values()
+
+        with st.expander(group_name, expanded=contains_active):
             for label, key in tools.items():
                 btn_type = "primary" if active == key else "secondary"
                 if st.button(label, type=btn_type, key=f"nav_{key}", use_container_width=True):
@@ -685,8 +487,9 @@ def render_home() -> None:
     </div>
     """, unsafe_allow_html=True)
 
-    # Quick action ribbon
-    st.markdown('<div class="ribbon-wrap">', unsafe_allow_html=True)
+    # Quick action ribbon (STICKY)
+    st.markdown('<div class="ribbon-sticky"><div class="ribbon-wrap">', unsafe_allow_html=True)
+
     rc1, rc2, rc3, rc4 = st.columns(4)
     with rc1:
         if st.button("📎 Merge", key="ribbon_merge", use_container_width=True):
@@ -704,7 +507,8 @@ def render_home() -> None:
         if st.button("⚡ Compress", key="ribbon_compress", use_container_width=True):
             set_tool("opt")
             st.rerun()
-    st.markdown('</div>', unsafe_allow_html=True)
+
+    st.markdown('</div></div>', unsafe_allow_html=True)
 
     uploaded = st.file_uploader(
         "Upload PDFs, DOCX, or PPTX files",
@@ -714,30 +518,83 @@ def render_home() -> None:
     )
 
     if not uploaded:
-        st.info("Upload PDF, DOCX, or PPTX file(s) to begin. Then select a tool from the sidebar.")
+        st.markdown("""
+        <div class="empty-state">
+        <div class="empty-title">Drop files to start</div>
+        <div class="empty-sub">
+            Upload <b>PDF</b>, <b>DOCX</b>, or <b>PPTX</b>. Files stay local — no tracking, no uploads.
+        </div>
+        <div class="empty-hint">Tip: Use the sidebar to pick a tool after upload.</div>
+        </div>
+        """, unsafe_allow_html=True)
         return
 
     # Process uploaded files — PDFs pass through, DOCX/PPTX auto-convert
+    # IMPORTANT: make each upload unique even if filename repeats
     pdf_list: list[tuple[str, bytes]] = []
+
+    # Build a map of already-stored session PDFs by their *base* filename
+    existing_pdfs = st.session_state.get("pdfs", [])
+    existing_map = {name.split(" · ")[0]: (name, data) for name, data in existing_pdfs}
+
+    seen_in_this_upload: set[str] = set()
+    dup_names_in_this_upload: set[str] = set()
+
     for f in uploaded:
+        base_name = f.name
+
+        # Detect duplicates within the *current* upload selection
+        if base_name in seen_in_this_upload:
+            dup_names_in_this_upload.add(base_name)
+            continue
+        seen_in_this_upload.add(base_name)
+
+        # If it's already in session, just reuse it (no error banner, no hard refresh needed)
+        if base_name in existing_map:
+            pdf_list.append(existing_map[base_name])
+            continue
+
         raw = f.getvalue()
-        ext = f.name.rsplit(".", 1)[-1].lower() if "." in f.name else ""
+        fid = _uploaded_file_id(f)  # unique per content
+        ext = base_name.rsplit(".", 1)[-1].lower() if "." in base_name else ""
+
         if ext == "pdf":
-            pdf_list.append((f.name, raw))
+            display_name = f"{base_name} · {fid}"
+            pdf_list.append((display_name, raw))
+
         elif ext in ("docx", "pptx"):
-            conv_key = f"converted::{f.name}"
+            conv_key = f"converted::{fid}"
             if conv_key not in st.session_state:
                 try:
-                    with st.spinner(f"Converting {f.name} to PDF..."):
-                        new_name, pdf_bytes = auto_convert_to_pdf(f.name, raw)
-                    st.session_state[conv_key] = (new_name, pdf_bytes)
-                    st.toast(f"Converted {f.name} → {new_name}", icon="✅")
+                    with st.spinner(f"Converting {base_name} to PDF..."):
+                        new_name, pdf_bytes = auto_convert_to_pdf(base_name, raw)
+
+                    # If the converted output name already exists in session, reuse it
+                    if new_name in existing_map:
+                        st.session_state[conv_key] = existing_map[new_name]
+                    else:
+                        display_name = f"{new_name} · {fid}"
+                        st.session_state[conv_key] = (display_name, pdf_bytes)
+
+                    st.toast(f"Converted {base_name} → {new_name}", icon="✅")
                 except Exception as e:
-                    st.error(f"Failed to convert {f.name}: {e}")
+                    st.error(f"Failed to convert {base_name}: {e}")
                     continue
+
             converted = st.session_state.get(conv_key)
             if converted:
                 pdf_list.append(converted)
+
+    # Show ONE warning for duplicates within the same upload batch (optional)
+    if dup_names_in_this_upload:
+        st.warning(
+            "Skipped duplicate file(s) in this upload: "
+            + ", ".join(sorted(dup_names_in_this_upload))
+        )
+
+    # If user didn’t add anything new, but session already has files, keep using session files
+    if not pdf_list and existing_pdfs:
+        pdf_list = existing_pdfs
 
     if not pdf_list:
         st.warning("No valid files to process.")
@@ -806,13 +663,15 @@ def render_home() -> None:
         for tidx, (pno, png) in enumerate(show):
             with cols[tidx % 5]:
                 st.image(png, caption=f"Page {pno}", use_container_width=True)
-                if st.checkbox(f"Select {pno}", key=f"home_sel_{name}_{pno}"):
+                cb_key = make_key("home_sel", name, pno, extra="grid")
+                if st.checkbox(f"Select {pno}", key=cb_key):
                     selected_pages.append(pno)
 
         # Also check pages beyond current view that were previously selected
         for pno, _png in thumbs:
             if pno not in [p for p, _ in show]:
-                if st.session_state.get(f"home_sel_{name}_{pno}", False):
+                cb_key = make_key("home_sel", name, pno, extra="grid")
+                if st.session_state.get(cb_key, False):
                     selected_pages.append(pno)
 
         if remaining > 0:
@@ -974,8 +833,14 @@ def _get_pdfs() -> Tuple[Dict[str, bytes], List[str]]:
     if not pdfs:
         st.warning("No PDFs uploaded. Go to **Home** to upload files first.")
         st.stop()
-    pdf_map: Dict[str, bytes] = dict(pdfs)
-    pdf_names = list(pdf_map.keys())
+
+    pdf_map: Dict[str, bytes] = {}
+    pdf_names: List[str] = []
+    for name, data in pdfs:
+        # names are already unique due to " · <fid>"
+        pdf_map[name] = data
+        pdf_names.append(name)
+
     return pdf_map, pdf_names
 
 
@@ -3431,3 +3296,4 @@ _TOOL_RENDERERS = {
 
 renderer = _TOOL_RENDERERS.get(active_tool, render_home)
 renderer()
+_end_shell()
