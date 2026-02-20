@@ -12,6 +12,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py pdf_ops.py ./
+COPY app.py pdf_ops.py auth.py ./
 EXPOSE 8443
 CMD ["streamlit", "run", "app.py", "--server.port=8443", "--server.address=0.0.0.0"]

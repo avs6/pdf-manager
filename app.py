@@ -11,6 +11,9 @@ import streamlit.components.v1 as components
 import streamlit as st
 import hashlib
 
+from dotenv import load_dotenv
+load_dotenv()
+
 try:
     from streamlit_sortables import sort_items
     _HAS_SORTABLES = True
@@ -142,6 +145,14 @@ footer {
 
 </style>
 """, unsafe_allow_html=True)
+
+# ── Auth gate ─────────────────────────────────────────────────────────────────
+from auth import init_auth_state, check_auth_callback, render_login_page
+init_auth_state()
+check_auth_callback()
+if not st.session_state.get("authenticated", False):
+    render_login_page()
+    st.stop()
 
 # ── Pipeline operation definitions ────────────────────────────────────────────
 PIPELINE_OPS = {
@@ -472,6 +483,10 @@ with st.sidebar:
                 if st.button(label, type=btn_type, key=f"nav_{key}", use_container_width=True):
                     set_tool(key)
                     st.rerun()
+
+    st.markdown("---")
+    from auth import render_logout_button
+    render_logout_button()
 
 
 # ── Main area ─────────────────────────────────────────────────────────────────
