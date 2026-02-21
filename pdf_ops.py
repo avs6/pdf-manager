@@ -2741,3 +2741,213 @@ def detect_barcodes(
 
     doc.close()
     return results
+
+
+# ---------------------------------------------------------------------------
+# Page size mix report
+# ---------------------------------------------------------------------------
+
+def page_size_report(
+    pdf_bytes: bytes,
+    password: Optional[str] = None,
+) -> List[Dict]:
+    """Analyse page sizes across a PDF.
+
+    Returns a list of dicts, one per page:
+      - page: 1-based page number
+      - width_pt / height_pt: dimensions in points
+      - width_in / height_in: dimensions in inches
+      - orientation: "portrait" | "landscape" | "square"
+      - size_label: closest standard paper size or "Custom"
+    """
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+
+    # Standard sizes in points (width, height) — portrait orientation
+    _STANDARD_SIZES = {
+        "Letter": (612, 792),
+        "Legal": (612, 1008),
+        "Tabloid": (792, 1224),
+        "A3": (841.89, 1190.55),
+        "A4": (595.28, 841.89),
+        "A5": (419.53, 595.28),
+        "B5": (498.90, 708.66),
+    }
+
+    results: List[Dict] = []
+    for i, page in enumerate(reader.pages):
+        mb = page.mediabox
+        w = float(mb.width)
+        h = float(mb.height)
+
+        if w > h:
+            orientation = "landscape"
+        elif h > w:
+            orientation = "portrait"
+        else:
+            orientation = "square"
+
+        # Match to standard size (compare the sorted dims, tolerance 2pt)
+        dims = tuple(sorted((w, h)))
+        size_label = "Custom"
+        for name, (sw, sh) in _STANDARD_SIZES.items():
+            std = tuple(sorted((sw, sh)))
+            if abs(dims[0] - std[0]) < 2 and abs(dims[1] - std[1]) < 2:
+                size_label = name
+                break
+
+        results.append({
+            "page": i + 1,
+            "width_pt": round(w, 1),
+            "height_pt": round(h, 1),
+            "width_in": round(w / 72, 2),
+            "height_in": round(h / 72, 2),
+            "orientation": orientation,
+            "size_label": size_label,
+        })
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Split by orientation (landscape vs portrait)
+# ---------------------------------------------------------------------------
+
+def split_by_orientation(
+    pdf_bytes: bytes,
+    password: Optional[str] = None,
+) -> Dict[str, Optional[bytes]]:
+    """Split a PDF into portrait and landscape subsets.
+
+    Returns a dict:
+      - "portrait": bytes of the portrait-only PDF (or None if empty)
+      - "landscape": bytes of the landscape-only PDF (or None if empty)
+    """
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+
+    portrait_pages: List[int] = []
+    landscape_pages: List[int] = []
+
+    for i, page in enumerate(reader.pages):
+        mb = page.mediabox
+        w = float(mb.width)
+        h = float(mb.height)
+        if w > h:
+            landscape_pages.append(i)
+        else:
+            portrait_pages.append(i)  # square counts as portrait
+
+    result: Dict[str, Optional[bytes]] = {"portrait": None, "landscape": None}
+
+    for label, indices in [("portrait", portrait_pages), ("landscape", landscape_pages)]:
+        if indices:
+            writer = PdfWriter()
+            for idx in indices:
+                writer.add_page(reader.pages[idx])
+            result[label] = _writer_to_bytes(writer)
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Duplicate pages
+# ---------------------------------------------------------------------------
+
+def duplicate_pages(
+    pdf_bytes: bytes,
+    pages_1based: List[int],
+    copies: int = 2,
+    password: Optional[str] = None,
+) -> bytes:
+    """Duplicate selected pages in-place.
+
+    Each selected page is repeated *copies* times at its original position.
+    Non-selected pages appear once as normal.
+    """
+    if copies < 1:
+        raise PDFOpError("Number of copies must be at least 1.")
+
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    n = len(reader.pages)
+    dup_set = set()
+    for p in pages_1based:
+        if p < 1 or p > n:
+            raise PDFOpError(f"Page {p} out of range (1..{n})")
+        dup_set.add(p)
+
+    writer = PdfWriter()
+    for i in range(1, n + 1):
+        page = reader.pages[i - 1]
+        if i in dup_set:
+            for _ in range(copies):
+                writer.add_page(page)
+        else:
+            writer.add_page(page)
+
+    return _writer_to_bytes(writer)
+
+
+# ---------------------------------------------------------------------------
+# Replace page
+# ---------------------------------------------------------------------------
+
+def replace_page(
+    pdf_bytes: bytes,
+    page_num: int,
+    replacement_pdf_bytes: Optional[bytes] = None,
+    replacement_image_bytes: Optional[bytes] = None,
+    password: Optional[str] = None,
+    replacement_password: Optional[str] = None,
+) -> bytes:
+    """Replace a single page in a PDF.
+
+    Provide exactly one of:
+      - replacement_pdf_bytes: first page of this PDF replaces the target
+      - replacement_image_bytes: image is converted to a page and replaces the target
+    """
+    reader = _read_pdf_bytes(pdf_bytes, password=password)
+    n = len(reader.pages)
+    if page_num < 1 or page_num > n:
+        raise PDFOpError(f"Page {page_num} out of range (1..{n})")
+
+    writer = PdfWriter()
+
+    for i in range(1, n + 1):
+        if i == page_num:
+            if replacement_pdf_bytes is not None:
+                src = _read_pdf_bytes(replacement_pdf_bytes, password=replacement_password)
+                if len(src.pages) == 0:
+                    raise PDFOpError("Replacement PDF has no pages.")
+                writer.add_page(src.pages[0])
+            elif replacement_image_bytes is not None:
+                # Convert image to a single-page PDF via PyMuPDF, then add via pypdf
+                pil_img = Image.open(io.BytesIO(replacement_image_bytes))
+                img_w, img_h = pil_img.size
+                pil_img.close()
+
+                # Match the original page size
+                orig_page = reader.pages[page_num - 1]
+                page_w = float(orig_page.mediabox.width)
+                page_h = float(orig_page.mediabox.height)
+
+                tmp_doc = fitz.open()
+                tmp_page = tmp_doc.new_page(width=page_w, height=page_h)
+                # Scale image to fit page, centred
+                scale = min(page_w / (img_w * 72 / 96), page_h / (img_h * 72 / 96), 1.0)
+                scaled_w = img_w * 72 / 96 * scale
+                scaled_h = img_h * 72 / 96 * scale
+                x0 = (page_w - scaled_w) / 2
+                y0 = (page_h - scaled_h) / 2
+                rect = fitz.Rect(x0, y0, x0 + scaled_w, y0 + scaled_h)
+                tmp_page.insert_image(rect, stream=replacement_image_bytes)
+
+                img_pdf_bytes = tmp_doc.tobytes()
+                tmp_doc.close()
+
+                img_reader = PdfReader(io.BytesIO(img_pdf_bytes))
+                writer.add_page(img_reader.pages[0])
+            else:
+                raise PDFOpError("Provide either a replacement PDF or image.")
+        else:
+            writer.add_page(reader.pages[i - 1])
+
+    return _writer_to_bytes(writer)

@@ -77,6 +77,10 @@ from pdf_ops import (
     extract_tables,
     pdf_to_markdown,
     detect_barcodes,
+    page_size_report,
+    split_by_orientation,
+    duplicate_pages,
+    replace_page,
 )
 
 _VERSION = "0.6.0"
@@ -180,6 +184,10 @@ TOOL_GROUPS = {
         "📐 Page Format": "pagefmt",
         "📑 Extract Pages": "extract",
         "📰 Layout": "layout",
+        "📏 Page Size Report": "pagesizes",
+        "🔀 Split by Orientation": "splitorient",
+        "📋 Duplicate Pages": "dupepages",
+        "🔄 Replace Page": "replacepage",
     },
     "Convert": {
         "🔄 Convert Hub": "convert",
@@ -3605,6 +3613,301 @@ def render_barcode() -> None:
     )
 
 
+# ── Tool: Page Size Mix Report ────────────────────────────────────────────────
+def render_page_size_mix() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Page Size Mix Report")
+    st.write("Detect mixed page sizes and orientations across your PDF.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="psmix_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="psmix_pw")
+
+    if st.button("Analyse Page Sizes", type="primary", key="psmix_btn"):
+        try:
+            with st.spinner("Analysing pages..."):
+                report = page_size_report(base_bytes, password=pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+        st.session_state["_psmix_result"] = report
+        st.session_state["_psmix_src"] = base_name
+
+    report = st.session_state.get("_psmix_result")
+    src_name = st.session_state.get("_psmix_src", "pdf")
+    if not report:
+        return
+
+    import pandas as pd
+
+    df = pd.DataFrame(report)
+    df.columns = ["Page", "Width (pt)", "Height (pt)", "Width (in)", "Height (in)", "Orientation", "Size"]
+
+    # Summary stats
+    sizes = df["Size"].value_counts()
+    orientations = df["Orientation"].value_counts()
+    is_mixed = len(sizes) > 1 or len(orientations) > 1
+
+    if is_mixed:
+        st.warning(f"Mixed page sizes detected across {len(report)} pages.")
+    else:
+        st.success(f"All {len(report)} pages are uniform: **{sizes.index[0]}** / **{orientations.index[0]}**.")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown("**Size breakdown**")
+        for size, count in sizes.items():
+            st.write(f"- {size}: {count} page(s)")
+    with c2:
+        st.markdown("**Orientation breakdown**")
+        for orient, count in orientations.items():
+            st.write(f"- {orient}: {count} page(s)")
+
+    st.dataframe(df, use_container_width=True)
+
+    csv = df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        "Download report as CSV",
+        data=csv,
+        file_name=f"{src_name}_page_sizes.csv",
+        mime="text/csv",
+        key="psmix_csv",
+    )
+
+    # Offer to normalize if mixed
+    if is_mixed:
+        st.divider()
+        st.markdown("### Normalize pages")
+        target = st.selectbox(
+            "Resize all pages to",
+            ["A4", "Letter", "Legal", "A3", "A5"],
+            key="psmix_normalize_target",
+        )
+        if st.button("Normalize all pages", key="psmix_normalize_btn"):
+            try:
+                with st.spinner("Resizing pages..."):
+                    result = resize_pages(base_bytes, target_size=target.lower(), password=pw or None)
+                st.success(f"All pages resized to {target} — {bytes_size(len(result))}")
+                _record_history("Normalize page sizes", src_name, result)
+                st.download_button(
+                    "Download normalized PDF",
+                    data=result,
+                    file_name=f"{src_name}_normalized.pdf",
+                    mime="application/pdf",
+                    key="psmix_norm_dl",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
+# ── Tool: Split by Orientation ───────────────────────────────────────────────
+def render_split_by_orientation() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Split by Page Orientation")
+    st.write("Separate landscape and portrait pages into two PDFs.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="splitor_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="splitor_pw")
+
+    if st.button("Split by Orientation", type="primary", key="splitor_btn"):
+        try:
+            with st.spinner("Splitting pages..."):
+                parts = split_by_orientation(base_bytes, password=pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        portrait_data = parts["portrait"]
+        landscape_data = parts["landscape"]
+
+        if portrait_data is None and landscape_data is None:
+            st.info("No pages found.")
+            return
+
+        if portrait_data and landscape_data:
+            p_count = page_count(portrait_data)
+            l_count = page_count(landscape_data)
+            st.success(f"Split into **{p_count} portrait** and **{l_count} landscape** page(s).")
+        elif portrait_data:
+            st.info("All pages are portrait — nothing to split.")
+        else:
+            st.info("All pages are landscape — nothing to split.")
+
+        c1, c2 = st.columns(2)
+        with c1:
+            if portrait_data:
+                st.markdown("**Portrait pages**")
+                _record_history("Split portrait", base_name, portrait_data)
+                st.download_button(
+                    "Download Portrait PDF",
+                    data=portrait_data,
+                    file_name=f"{base_name}_portrait.pdf",
+                    mime="application/pdf",
+                    key="splitor_portrait_dl",
+                )
+            else:
+                st.caption("No portrait pages.")
+        with c2:
+            if landscape_data:
+                st.markdown("**Landscape pages**")
+                _record_history("Split landscape", base_name, landscape_data)
+                st.download_button(
+                    "Download Landscape PDF",
+                    data=landscape_data,
+                    file_name=f"{base_name}_landscape.pdf",
+                    mime="application/pdf",
+                    key="splitor_landscape_dl",
+                )
+            else:
+                st.caption("No landscape pages.")
+
+
+# ── Tool: Duplicate Pages ────────────────────────────────────────────────────
+def render_duplicate_pages() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Duplicate Pages")
+    st.write("Repeat selected pages multiple times (useful for print multiples, labels, etc.).")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="dup_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="dup_pw")
+
+    try:
+        n_pages = page_count(base_bytes, password=pw or None)
+        st.caption(f"Pages: {n_pages}")
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    pages_text = st.text_input(
+        "Pages to duplicate (e.g. 1,3-5 — blank = all pages)",
+        value="", key="dup_pages",
+    )
+    copies = st.number_input(
+        "Number of copies per page",
+        min_value=2, max_value=100, value=2, step=1, key="dup_copies",
+    )
+
+    if st.button("Duplicate Pages", type="primary", key="dup_btn"):
+        try:
+            sel_pages = parse_pages_list(pages_text) if pages_text.strip() else list(range(1, n_pages + 1))
+            with st.spinner("Duplicating pages..."):
+                result = duplicate_pages(base_bytes, sel_pages, copies=int(copies), password=pw or None)
+            new_count = page_count(result)
+            st.success(f"Done — {n_pages} → {new_count} pages ({bytes_size(len(result))})")
+            _record_history("Duplicate pages", base_name, result)
+            st.download_button(
+                "Download PDF",
+                data=result,
+                file_name=f"{base_name}_duplicated.pdf",
+                mime="application/pdf",
+                key="dup_dl",
+            )
+        except Exception as e:
+            st.error(str(e))
+
+
+# ── Tool: Replace Page ───────────────────────────────────────────────────────
+def render_replace_page() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Replace Page")
+    st.write("Swap a page with one from another PDF or an image.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="rpl_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="rpl_pw")
+
+    try:
+        n_pages = page_count(base_bytes, password=pw or None)
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    target_page = st.number_input(
+        "Page number to replace",
+        min_value=1, max_value=n_pages, value=1, step=1, key="rpl_target",
+    )
+
+    replace_mode = st.radio(
+        "Replace with",
+        ["Page from another PDF", "An image file"],
+        horizontal=True, key="rpl_mode",
+    )
+
+    if replace_mode == "Page from another PDF":
+        src_name = st.selectbox("Source PDF", options=pdf_names, key="rpl_src_pdf")
+        src_bytes = pdf_map[src_name]
+        src_pw = st.text_input("Source PDF password (if encrypted)", type="password", key="rpl_src_pw")
+
+        try:
+            src_n = page_count(src_bytes, password=src_pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        src_page = st.number_input(
+            "Page number from source",
+            min_value=1, max_value=src_n, value=1, step=1, key="rpl_src_page",
+        )
+
+        if st.button("Replace Page", type="primary", key="rpl_pdf_btn"):
+            try:
+                # Extract the chosen page from source first
+                with st.spinner("Replacing page..."):
+                    src_single = extract_pages(src_bytes, [int(src_page)], password=src_pw or None)
+                    result = replace_page(
+                        base_bytes,
+                        page_num=int(target_page),
+                        replacement_pdf_bytes=src_single,
+                        password=pw or None,
+                    )
+                st.success(f"Page {target_page} replaced — {bytes_size(len(result))}")
+                _record_history("Replace page (PDF)", base_name, result)
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_replaced_p{target_page}.pdf",
+                    mime="application/pdf",
+                    key="rpl_pdf_dl",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+    else:  # Image
+        img_file = st.file_uploader(
+            "Upload replacement image",
+            type=["png", "jpg", "jpeg", "bmp", "tiff", "webp"],
+            key="rpl_img_upload",
+        )
+
+        if img_file and st.button("Replace Page", type="primary", key="rpl_img_btn"):
+            try:
+                img_bytes = img_file.read()
+                with st.spinner("Replacing page with image..."):
+                    result = replace_page(
+                        base_bytes,
+                        page_num=int(target_page),
+                        replacement_image_bytes=img_bytes,
+                        password=pw or None,
+                    )
+                st.success(f"Page {target_page} replaced with image — {bytes_size(len(result))}")
+                _record_history("Replace page (image)", base_name, result)
+                st.download_button(
+                    "Download PDF",
+                    data=result,
+                    file_name=f"{base_name}_replaced_p{target_page}.pdf",
+                    mime="application/pdf",
+                    key="rpl_img_dl",
+                )
+            except Exception as e:
+                st.error(str(e))
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -3666,6 +3969,10 @@ _TOOL_RENDERERS["links"] = render_link_extractor
 _TOOL_RENDERERS["tables"] = render_tables
 _TOOL_RENDERERS["pdf2md"] = render_pdf2md
 _TOOL_RENDERERS["barcode"] = render_barcode
+_TOOL_RENDERERS["pagesizes"] = render_page_size_mix
+_TOOL_RENDERERS["splitorient"] = render_split_by_orientation
+_TOOL_RENDERERS["dupepages"] = render_duplicate_pages
+_TOOL_RENDERERS["replacepage"] = render_replace_page
 
 from auth import render_inline_login_prompt
 from ads import render_tool_top

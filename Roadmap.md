@@ -81,10 +81,10 @@ Here are high-value additions (grouped by "users actually want this"):
 
 ### Page manipulation
 
-- [ ] Page size mix report (detect mixed page sizes and offer to normalize)
-- [ ] Split by page size (separate landscape vs portrait into two PDFs)
-- [ ] Duplicate pages (duplicate selected pages N times for print multiples)
-- [ ] Replace page (swap a page with one from another PDF or an image)
+- [x] Page size mix report (detect mixed page sizes and offer to normalize)
+- [x] Split by page size (separate landscape vs portrait into two PDFs)
+- [x] Duplicate pages (duplicate selected pages N times for print multiples)
+- [x] Replace page (swap a page with one from another PDF or an image)
 
 ### Content & data
 
