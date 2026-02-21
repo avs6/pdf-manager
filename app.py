@@ -219,6 +219,8 @@ TOOL_GROUPS = {
         "⚙️ Batch Operations": "batch",
         "🔗 Pipeline Builder": "pipeline",
         "📂 Files & History": "fileshub",
+        "📧 Email Result": "email",
+        "☁️ Cloud Export": "cloudexport",
     },
 }
 
@@ -3908,6 +3910,149 @@ def render_replace_page() -> None:
                 st.error(str(e))
 
 
+# ── Tool: Email Result ────────────────────────────────────────────────────────
+def render_email_result() -> None:
+    import smtplib
+    from email.mime.multipart import MIMEMultipart
+    from email.mime.base import MIMEBase
+    from email.mime.text import MIMEText
+    from email import encoders
+
+    st.subheader("Email Result")
+    st.write("Send processed PDFs as email attachments via SMTP.")
+
+    smtp_host = os.environ.get("SMTP_HOST", "")
+    smtp_port = os.environ.get("SMTP_PORT", "587")
+    smtp_user = os.environ.get("SMTP_USER", "")
+    smtp_password = os.environ.get("SMTP_PASSWORD", "")
+    smtp_from = os.environ.get("SMTP_FROM", "") or smtp_user
+
+    if not smtp_host or not smtp_user or not smtp_password:
+        st.info(
+            "**SMTP is not configured.** To enable email, set the following "
+            "environment variables (or add them to your `.env` file):\n\n"
+            "```\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\n"
+            "SMTP_USER=you@gmail.com\nSMTP_PASSWORD=your-app-password\n"
+            "SMTP_FROM=you@gmail.com  # optional, defaults to SMTP_USER\n```"
+        )
+        return
+
+    pdf_map, pdf_names = _get_pdfs()
+
+    selected = st.multiselect("Select PDF(s) to attach", options=pdf_names, default=pdf_names[:1], key="email_pdfs")
+    recipient = st.text_input("Recipient email", key="email_to")
+    subject = st.text_input("Subject", value="Your processed PDF", key="email_subject")
+    body = st.text_area("Message body (optional)", key="email_body")
+
+    if st.button("Send Email", type="primary", key="email_send_btn"):
+        if not selected:
+            st.warning("Select at least one PDF to attach.")
+            return
+        if not recipient or "@" not in recipient:
+            st.warning("Enter a valid recipient email address.")
+            return
+
+        msg = MIMEMultipart()
+        msg["From"] = smtp_from
+        msg["To"] = recipient
+        msg["Subject"] = subject
+        if body:
+            msg.attach(MIMEText(body, "plain"))
+
+        for name in selected:
+            part = MIMEBase("application", "pdf")
+            part.set_payload(pdf_map[name])
+            encoders.encode_base64(part)
+            safe_name = name.replace(" ", "_")
+            part.add_header("Content-Disposition", f"attachment; filename=\"{safe_name}\"")
+            msg.attach(part)
+
+        try:
+            with st.spinner("Sending email..."):
+                with smtplib.SMTP(smtp_host, int(smtp_port)) as server:
+                    server.starttls()
+                    server.login(smtp_user, smtp_password)
+                    server.send_message(msg)
+            st.success(f"Email sent to **{recipient}** with {len(selected)} attachment(s).")
+        except Exception as e:
+            st.error(f"Failed to send email: {e}")
+
+
+# ── Tool: Cloud Export (Google Drive) ─────────────────────────────────────────
+def render_cloud_export() -> None:
+    st.subheader("Cloud Export — Google Drive")
+    st.write("Upload processed PDFs to Google Drive via a service account.")
+
+    try:
+        from googleapiclient.discovery import build as _gd_build
+        from googleapiclient.http import MediaIoBaseUpload as _MediaUpload
+        from google.oauth2.service_account import Credentials as _SACreds
+        _HAS_GDRIVE = True
+    except ImportError:
+        _HAS_GDRIVE = False
+
+    if not _HAS_GDRIVE:
+        st.info(
+            "**Google Drive libraries not installed.** Run:\n\n"
+            "```\npip install google-api-python-client google-auth-oauthlib\n```\n\n"
+            "Then restart the app."
+        )
+        return
+
+    creds_path = os.environ.get("GOOGLE_DRIVE_CREDENTIALS_JSON", "")
+    default_folder = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", "")
+
+    if not creds_path or not os.path.isfile(creds_path):
+        st.info(
+            "**Google Drive is not configured.** Set the following environment "
+            "variable to the path of your service-account JSON key:\n\n"
+            "```\nGOOGLE_DRIVE_CREDENTIALS_JSON=/path/to/service-account.json\n"
+            "GOOGLE_DRIVE_FOLDER_ID=<optional-folder-id>\n```"
+        )
+        return
+
+    pdf_map, pdf_names = _get_pdfs()
+
+    selected = st.multiselect("Select PDF(s) to upload", options=pdf_names, default=pdf_names[:1], key="gdrive_pdfs")
+    folder_id = st.text_input("Target folder ID (leave blank for root)", value=default_folder, key="gdrive_folder")
+
+    if st.button("Upload to Google Drive", type="primary", key="gdrive_upload_btn"):
+        if not selected:
+            st.warning("Select at least one PDF to upload.")
+            return
+
+        try:
+            creds = _SACreds.from_service_account_file(
+                creds_path, scopes=["https://www.googleapis.com/auth/drive.file"]
+            )
+            service = _gd_build("drive", "v3", credentials=creds)
+        except Exception as e:
+            st.error(f"Failed to authenticate with Google Drive: {e}")
+            return
+
+        results = []
+        with st.spinner("Uploading to Google Drive..."):
+            for name in selected:
+                file_metadata = {"name": name.replace(" ", "_")}
+                if folder_id.strip():
+                    file_metadata["parents"] = [folder_id.strip()]
+                media = _MediaUpload(io.BytesIO(pdf_map[name]), mimetype="application/pdf")
+                try:
+                    uploaded = service.files().create(
+                        body=file_metadata, media_body=media, fields="id,webViewLink"
+                    ).execute()
+                    link = uploaded.get("webViewLink", f"https://drive.google.com/file/d/{uploaded['id']}/view")
+                    results.append((name, link, None))
+                except Exception as e:
+                    results.append((name, None, str(e)))
+
+        for name, link, err in results:
+            if err:
+                st.error(f"**{name}**: {err}")
+            else:
+                st.success(f"**{name}** — [Open in Drive]({link})")
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -3973,6 +4118,8 @@ _TOOL_RENDERERS["pagesizes"] = render_page_size_mix
 _TOOL_RENDERERS["splitorient"] = render_split_by_orientation
 _TOOL_RENDERERS["dupepages"] = render_duplicate_pages
 _TOOL_RENDERERS["replacepage"] = render_replace_page
+_TOOL_RENDERERS["email"] = render_email_result
+_TOOL_RENDERERS["cloudexport"] = render_cloud_export
 
 from auth import render_inline_login_prompt
 from ads import render_tool_top

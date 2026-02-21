@@ -112,8 +112,8 @@ Here are high-value additions (grouped by "users actually want this"):
 
 - [ ] Print-ready preflight (check bleed, color space, resolution, fonts embedded)
 - [ ] PDF portfolio (combine multiple PDFs into a portfolio container)
-- [ ] Email result (send processed PDF via SMTP directly from the app)
-- [ ] Cloud export (upload result to Google Drive / Dropbox / S3)
+- [x] Email result (send processed PDF via SMTP directly from the app)
+- [x] Cloud export (upload result to Google Drive / Dropbox / S3)
 
 ### Performance & scale
 
