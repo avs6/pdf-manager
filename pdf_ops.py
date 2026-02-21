@@ -2367,3 +2367,112 @@ def add_sticky_note(
     out = doc.tobytes()
     doc.close()
     return out
+
+
+def extract_text_blocks(
+    pdf_bytes: bytes,
+    page_num: int,
+    password: Optional[str] = None,
+) -> List[dict]:
+    """Extract text spans with position/font info from a page.
+
+    Returns list of dicts with keys:
+      text, bbox, font, size, color, block_idx, line_idx, span_idx
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    idx = page_num - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise PDFOpError(f"Page {page_num} out of range (1..{len(doc)})")
+
+    page = doc[idx]
+    blocks = page.get_text("dict")["blocks"]
+    result = []
+    for b_idx, block in enumerate(blocks):
+        if block["type"] != 0:  # skip image blocks
+            continue
+        for l_idx, line in enumerate(block["lines"]):
+            for s_idx, span in enumerate(line["spans"]):
+                text = span["text"]
+                if not text.strip():
+                    continue
+                c = span["color"]
+                color_tuple = ((c >> 16) & 0xFF, (c >> 8) & 0xFF, c & 0xFF)
+                result.append({
+                    "text": text,
+                    "bbox": list(span["bbox"]),
+                    "font": span["font"],
+                    "size": span["size"],
+                    "color": color_tuple,
+                    "block_idx": b_idx,
+                    "line_idx": l_idx,
+                    "span_idx": s_idx,
+                })
+    doc.close()
+    return result
+
+
+def replace_text_in_pdf(
+    pdf_bytes: bytes,
+    page_num: int,
+    replacements: List[dict],
+    password: Optional[str] = None,
+) -> bytes:
+    """Replace text spans on a page.
+
+    Each replacement dict: {bbox, original, new_text, font_size, color}
+    color is (R, G, B) with values 0-255.
+    """
+    if not replacements:
+        return pdf_bytes
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    idx = page_num - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise PDFOpError(f"Page {page_num} out of range (1..{len(doc)})")
+
+    page = doc[idx]
+
+    # Add redaction annotations over all original text areas
+    for rep in replacements:
+        rect = fitz.Rect(rep["bbox"])
+        page.add_redact_annot(rect)
+
+    # Apply redactions (removes old text, fills white)
+    page.apply_redactions()
+
+    # Insert new text at same positions
+    shape = page.new_shape()
+    for rep in replacements:
+        x0, y0, x1, y1 = rep["bbox"]
+        font_size = rep.get("font_size", 11)
+        c = rep.get("color", (0, 0, 0))
+        color = (c[0] / 255.0, c[1] / 255.0, c[2] / 255.0)
+        shape.insert_text(
+            (x0, y1 - 2),
+            rep["new_text"],
+            fontsize=font_size,
+            color=color,
+        )
+    shape.commit()
+
+    out = doc.tobytes()
+    doc.close()
+    return out

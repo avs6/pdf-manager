@@ -89,8 +89,10 @@ from pdf_ops import (
     add_sticky_note,
     apply_canvas_annotations,
     apply_text_markup,
+    extract_text_blocks,
     page_count,
     render_page_image,
+    replace_text_in_pdf,
 )
 
 
@@ -336,8 +338,8 @@ def render_annotate() -> None:
         st.error(str(e))
         return
 
-    tab_draw, tab_markup, tab_notes, tab_export = st.tabs(
-        ["Draw & Shapes", "Text Markup", "Sticky Notes", "Export"]
+    tab_draw, tab_markup, tab_edit, tab_notes, tab_export = st.tabs(
+        ["Draw & Shapes", "Text Markup", "Edit Text", "Sticky Notes", "Export"]
     )
 
     # ── Tab 1: Draw & Shapes ──────────────────────────────────────────────
@@ -348,13 +350,90 @@ def render_annotate() -> None:
     with tab_markup:
         _render_markup_tab(name, data, pw, n_pages)
 
-    # ── Tab 3: Sticky Notes ───────────────────────────────────────────────
+    # ── Tab 3: Edit Text ─────────────────────────────────────────────────
+    with tab_edit:
+        _render_edit_text_tab(name, data, pw, n_pages)
+
+    # ── Tab 4: Sticky Notes ───────────────────────────────────────────────
     with tab_notes:
         _render_notes_tab(name, data, pw, n_pages)
 
-    # ── Tab 4: Export ─────────────────────────────────────────────────────
+    # ── Tab 5: Export ─────────────────────────────────────────────────────
     with tab_export:
         _render_export_tab(name, data, pw, n_pages)
+
+
+def _render_edit_text_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> None:
+    page_num = st.number_input("Page", 1, n_pages, 1, key="edit_text_page")
+
+    try:
+        spans = extract_text_blocks(data, page_num, password=pw)
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    if not spans:
+        st.info("No editable text found on this page.")
+        return
+
+    # Show page preview
+    try:
+        png_bytes, _, _ = render_page_image(data, page_num, dpi=100, password=pw)
+        from PIL import Image
+        img = Image.open(io.BytesIO(png_bytes))
+        st.image(img, caption=f"Page {page_num} preview", use_container_width=True)
+    except PDFOpError:
+        pass
+
+    st.subheader("Text blocks")
+    st.caption("Edit the text fields below and click **Apply Changes** to update the PDF.")
+
+    # Render editable fields grouped by block
+    edited_values = {}
+    current_block = None
+    for i, span in enumerate(spans):
+        if span["block_idx"] != current_block:
+            current_block = span["block_idx"]
+            st.markdown(f"---\n**Block {current_block + 1}**  ·  font: {span['font']}  ·  size: {span['size']:.1f}")
+        edited_values[i] = st.text_input(
+            f"Span {i + 1}",
+            value=span["text"],
+            key=f"edit_span_{name}_{page_num}_{i}",
+            label_visibility="collapsed",
+        )
+
+    if st.button("Apply Changes", key="edit_text_apply", type="primary"):
+        replacements = []
+        for i, span in enumerate(spans):
+            new_text = edited_values[i]
+            if new_text != span["text"]:
+                replacements.append({
+                    "bbox": span["bbox"],
+                    "original": span["text"],
+                    "new_text": new_text,
+                    "font_size": span["size"],
+                    "color": span["color"],
+                })
+
+        if not replacements:
+            st.warning("No changes detected. Edit a text field first.")
+            return
+
+        try:
+            result_bytes = replace_text_in_pdf(data, page_num, replacements, password=pw)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        st.success(f"Replaced text in {len(replacements)} span(s) on page {page_num}.")
+        st.download_button(
+            "Download edited PDF",
+            result_bytes,
+            file_name=f"edited_{name}",
+            mime="application/pdf",
+            key="edit_text_download",
+        )
+        _record_history("Edit text", name, result_bytes)
 
 
 def _render_draw_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> None:
