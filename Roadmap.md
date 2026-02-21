@@ -76,7 +76,7 @@ Here are high-value additions (grouped by "users actually want this"):
 
 - [x] In-app PDF viewer (render pages inline with zoom/pan)
 - [x] Annotation overlay (sticky notes, highlights, freehand drawings)
-- [ ] Side-by-side view (view two PDFs next to each other for manual comparison)
+- [x] Side-by-side view (view two PDFs next to each other for manual comparison)
 - [ ] Dark mode PDF rendering (invert colors for comfortable reading)
 
 ### Page manipulation
@@ -92,7 +92,7 @@ Here are high-value additions (grouped by "users actually want this"):
 - [ ] PDF to Markdown (structured conversion preserving headings/lists)
 - [ ] Summarize PDF (LLM-powered summary via OpenAI/Ollama integration)
 - [ ] Barcode/QR detection (find and decode barcodes on pages)
-- [ ] Link extractor (list all hyperlinks with page numbers)
+- [x] Link extractor (list all hyperlinks with page numbers)
 
 ### Accessibility & compliance
 

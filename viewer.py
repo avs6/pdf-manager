@@ -624,3 +624,237 @@ def _render_export_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> 
             key="export_download",
         )
         _record_history("Canvas annotations", name, current)
+
+
+# ── Side-by-Side Viewer ───────────────────────────────────────────────────────
+
+def render_side_by_side() -> None:
+    st.header("Side-by-Side PDF View")
+    pdf_map, pdf_names = _get_pdfs()
+
+    if len(pdf_names) < 2:
+        st.warning("Upload at least **2 PDFs** to use the side-by-side viewer.")
+        st.stop()
+
+    col_l, col_r = st.columns(2)
+    with col_l:
+        name_a = st.selectbox("Left PDF", pdf_names, index=0, key="sbs_left_pdf")
+        pw_a = st.text_input("Password (left)", type="password", key="sbs_pw_left")
+    with col_r:
+        default_b = 1 if len(pdf_names) > 1 else 0
+        name_b = st.selectbox("Right PDF", pdf_names, index=default_b, key="sbs_right_pdf")
+        pw_b = st.text_input("Password (right)", type="password", key="sbs_pw_right")
+
+    sync_scroll = st.checkbox("Sync scroll", value=True, key="sbs_sync")
+
+    data_a = pdf_map[name_a]
+    data_b = pdf_map[name_b]
+
+    b64_a = base64.b64encode(data_a).decode()
+    b64_b = base64.b64encode(data_b).decode()
+
+    sync_js = "true" if sync_scroll else "false"
+
+    html = f"""
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+* {{ margin: 0; padding: 0; box-sizing: border-box; }}
+body {{ background: #1e1e2e; font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: #cdd6f4; }}
+#sbs-container {{
+    display: flex; gap: 4px; height: 100vh;
+}}
+.viewer-panel {{
+    flex: 1; display: flex; flex-direction: column; min-width: 0;
+    border: 1px solid #45475a; border-radius: 6px; overflow: hidden;
+}}
+.panel-toolbar {{
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 10px; background: #313244; border-bottom: 1px solid #45475a;
+    font-size: 13px;
+}}
+.panel-toolbar button {{
+    background: #45475a; color: #cdd6f4; border: none; border-radius: 5px;
+    padding: 4px 10px; cursor: pointer; font-size: 13px;
+}}
+.panel-toolbar button:hover {{ background: #585b70; }}
+.panel-toolbar input {{
+    background: #45475a; color: #cdd6f4; border: 1px solid #585b70; border-radius: 5px;
+    padding: 3px 6px; width: 50px; text-align: center; font-size: 13px;
+}}
+.panel-toolbar span {{ font-size: 13px; }}
+.panel-label {{
+    font-weight: 600; font-size: 12px; color: #89b4fa;
+    max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    margin-right: 6px;
+}}
+.pages-container {{
+    flex: 1; display: flex; flex-direction: column; align-items: center;
+    gap: 10px; padding: 12px; overflow-y: auto;
+}}
+.page-wrapper {{
+    background: white; box-shadow: 0 2px 10px rgba(0,0,0,0.4);
+}}
+canvas {{ display: block; }}
+.loading {{ text-align: center; padding: 30px; font-size: 16px; }}
+</style>
+</head>
+<body>
+<div id="sbs-container">
+    <!-- LEFT PANEL -->
+    <div class="viewer-panel">
+        <div class="panel-toolbar">
+            <span class="panel-label" title="{name_a}">{name_a}</span>
+            <button id="prevL">&#9664;</button>
+            <span>Pg </span><input id="pageL" type="number" min="1" value="1"/>
+            <span id="countL">/ ?</span>
+            <button id="nextL">&#9654;</button>
+            <button id="zoomOutL">&minus;</button>
+            <span id="zoomL">100%</span>
+            <button id="zoomInL">+</button>
+        </div>
+        <div class="pages-container" id="containerL">
+            <div class="loading">Loading…</div>
+        </div>
+    </div>
+    <!-- RIGHT PANEL -->
+    <div class="viewer-panel">
+        <div class="panel-toolbar">
+            <span class="panel-label" title="{name_b}">{name_b}</span>
+            <button id="prevR">&#9664;</button>
+            <span>Pg </span><input id="pageR" type="number" min="1" value="1"/>
+            <span id="countR">/ ?</span>
+            <button id="nextR">&#9654;</button>
+            <button id="zoomOutR">&minus;</button>
+            <span id="zoomR">100%</span>
+            <button id="zoomInR">+</button>
+        </div>
+        <div class="pages-container" id="containerR">
+            <div class="loading">Loading…</div>
+        </div>
+    </div>
+</div>
+
+<script type="module">
+const PDFJS_CDN = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs";
+const WORKER_CDN = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs";
+const {{ getDocument, GlobalWorkerOptions }} = await import(PDFJS_CDN);
+GlobalWorkerOptions.workerSrc = WORKER_CDN;
+
+const syncEnabled = {sync_js};
+
+function decodeB64(b64) {{
+    const raw = atob(b64);
+    const arr = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+    return arr;
+}}
+
+class PanelViewer {{
+    constructor(side, b64) {{
+        this.side = side;
+        this.data = decodeB64(b64);
+        this.pdf = null;
+        this.scale = 1.0;
+        this.rendered = {{}};
+        this.container = document.getElementById("container" + side);
+        this.pageInput = document.getElementById("page" + side);
+        this.countEl = document.getElementById("count" + side);
+        this.zoomEl = document.getElementById("zoom" + side);
+
+        document.getElementById("prev" + side).addEventListener("click", () => this.goPrev());
+        document.getElementById("next" + side).addEventListener("click", () => this.goNext());
+        this.pageInput.addEventListener("change", () => {{
+            const v = parseInt(this.pageInput.value) || 1;
+            this.goToPage(Math.max(1, Math.min(v, this.pdf ? this.pdf.numPages : 1)));
+        }});
+        document.getElementById("zoomIn" + side).addEventListener("click", () => this.zoom(0.25));
+        document.getElementById("zoomOut" + side).addEventListener("click", () => this.zoom(-0.25));
+    }}
+
+    async load() {{
+        this.pdf = await getDocument({{ data: this.data.slice() }}).promise;
+        this.countEl.textContent = "/ " + this.pdf.numPages;
+        this.pageInput.max = this.pdf.numPages;
+        this.container.querySelector(".loading")?.remove();
+        await this.renderAll();
+    }}
+
+    async renderPage(num) {{
+        const page = await this.pdf.getPage(num);
+        const vp = page.getViewport({{ scale: this.scale * 1.5 }});
+        if (this.rendered[num]) {{
+            const canvas = this.rendered[num].querySelector("canvas");
+            canvas.width = vp.width; canvas.height = vp.height;
+            canvas.style.width = (vp.width / 1.5) + "px";
+            canvas.style.height = (vp.height / 1.5) + "px";
+            await page.render({{ canvasContext: canvas.getContext("2d"), viewport: vp }}).promise;
+            return;
+        }}
+        const wrapper = document.createElement("div");
+        wrapper.className = "page-wrapper";
+        wrapper.id = "page-" + this.side + "-" + num;
+        const canvas = document.createElement("canvas");
+        canvas.width = vp.width; canvas.height = vp.height;
+        canvas.style.width = (vp.width / 1.5) + "px";
+        canvas.style.height = (vp.height / 1.5) + "px";
+        wrapper.appendChild(canvas);
+        this.container.appendChild(wrapper);
+        this.rendered[num] = wrapper;
+        await page.render({{ canvasContext: canvas.getContext("2d"), viewport: vp }}).promise;
+    }}
+
+    async renderAll() {{
+        if (!this.pdf) return;
+        for (let i = 1; i <= this.pdf.numPages; i++) await this.renderPage(i);
+    }}
+
+    goToPage(num) {{
+        const el = document.getElementById("page-" + this.side + "-" + num);
+        if (el) el.scrollIntoView({{ behavior: "smooth", block: "start" }});
+        this.pageInput.value = num;
+    }}
+
+    goPrev() {{
+        const cur = parseInt(this.pageInput.value) || 1;
+        if (cur > 1) {{ this.pageInput.value = cur - 1; this.goToPage(cur - 1); }}
+    }}
+
+    goNext() {{
+        const cur = parseInt(this.pageInput.value) || 1;
+        if (this.pdf && cur < this.pdf.numPages) {{ this.pageInput.value = cur + 1; this.goToPage(cur + 1); }}
+    }}
+
+    async zoom(delta) {{
+        this.scale = Math.max(0.25, Math.min(4.0, this.scale + delta));
+        this.zoomEl.textContent = Math.round(this.scale * 100) + "%";
+        await this.renderAll();
+    }}
+}}
+
+const left = new PanelViewer("L", "{b64_a}");
+const right = new PanelViewer("R", "{b64_b}");
+
+await Promise.all([left.load(), right.load()]);
+
+// Sync scroll
+if (syncEnabled) {{
+    let syncing = false;
+    function syncScroll(source, target) {{
+        if (syncing) return;
+        syncing = true;
+        const srcEl = source.container;
+        const tgtEl = target.container;
+        const ratio = srcEl.scrollTop / (srcEl.scrollHeight - srcEl.clientHeight || 1);
+        tgtEl.scrollTop = ratio * (tgtEl.scrollHeight - tgtEl.clientHeight || 1);
+        syncing = false;
+    }}
+    left.container.addEventListener("scroll", () => syncScroll(left, right));
+    right.container.addEventListener("scroll", () => syncScroll(right, left));
+}}
+</script>
+</body>
+</html>
+"""
+    components.html(html, height=800, scrolling=False)

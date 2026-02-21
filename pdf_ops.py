@@ -2420,6 +2420,49 @@ def extract_text_blocks(
     return result
 
 
+def extract_links(
+    pdf_bytes: bytes,
+    password: Optional[str] = None,
+) -> List[dict]:
+    """Extract all hyperlinks from a PDF.
+
+    Returns list of dicts with keys: page, type, uri, target_page, bbox.
+    type is 'external' for URI links or 'internal' for goto links.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    results: List[dict] = []
+    for i in range(len(doc)):
+        page = doc[i]
+        for link in page.get_links():
+            kind = link.get("kind", -1)
+            entry: dict = {
+                "page": i + 1,
+                "bbox": list(link.get("from", fitz.Rect()).irect),
+            }
+            if kind == fitz.LINK_URI:
+                entry["type"] = "external"
+                entry["uri"] = link.get("uri", "")
+                entry["target_page"] = None
+            elif kind == fitz.LINK_GOTO:
+                entry["type"] = "internal"
+                entry["uri"] = ""
+                entry["target_page"] = link.get("page", 0) + 1
+            else:
+                continue
+            results.append(entry)
+
+    doc.close()
+    return results
+
+
 def replace_text_in_pdf(
     pdf_bytes: bytes,
     page_num: int,

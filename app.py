@@ -37,6 +37,7 @@ from pdf_ops import (
     docx_to_pdf,
     encrypt_pdf,
     extract_embedded_images,
+    extract_links,
     extract_pages,
     extract_text,
     fill_form_fields,
@@ -191,10 +192,12 @@ TOOL_GROUPS = {
         "🔖 Bookmarks": "bookmarks",
         "💧 Watermark / Stamp": "watermark",
         "🖼️ Extract Images": "extractimg",
+        "🔗 Links": "links",
     },
     "View & Annotate": {
         "👁️ PDF Viewer": "viewer",
         "✏️ Annotate": "annotate",
+        "👀 Side-by-Side": "sidebyside",
     },
     "Review & Security": {
         "📊 Diff / Compare": "diff",
@@ -3261,6 +3264,49 @@ def render_fileshub() -> None:
         render_history()
 
 
+# ── Tool: Link Extractor ──────────────────────────────────────────────────────
+def render_link_extractor() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Link Extractor")
+    st.write("Extract all hyperlinks from a PDF with page numbers.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="links_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="links_pw")
+
+    if st.button("Extract Links", type="primary", key="links_btn"):
+        try:
+            with st.spinner("Extracting links..."):
+                links = extract_links(base_bytes, password=pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        if not links:
+            st.info("No links found in this PDF.")
+            return
+
+        ext_count = sum(1 for l in links if l["type"] == "external")
+        int_count = sum(1 for l in links if l["type"] == "internal")
+        st.success(f"Found **{len(links)}** link(s): {ext_count} external, {int_count} internal.")
+
+        import pandas as pd
+        df = pd.DataFrame(links)
+        df.columns = ["Page", "Bbox", "Type", "URL", "Target Page"]
+        display_df = df[["Page", "Type", "URL", "Target Page"]]
+        st.dataframe(display_df, use_container_width=True)
+
+        csv = df.to_csv(index=False).encode("utf-8")
+        st.download_button(
+            "Download as CSV",
+            data=csv,
+            file_name=f"{base_name}_links.csv",
+            mime="text/csv",
+            key="links_csv_download",
+        )
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -3314,9 +3360,11 @@ _TOOL_RENDERERS = {
 }
 
 # ── Viewer & Annotate (external module) ──────────────────────────────────────
-from viewer import render_viewer, render_annotate
+from viewer import render_viewer, render_annotate, render_side_by_side
 _TOOL_RENDERERS["viewer"] = render_viewer
 _TOOL_RENDERERS["annotate"] = render_annotate
+_TOOL_RENDERERS["sidebyside"] = render_side_by_side
+_TOOL_RENDERERS["links"] = render_link_extractor
 
 renderer = _TOOL_RENDERERS.get(active_tool, render_home)
 renderer()
