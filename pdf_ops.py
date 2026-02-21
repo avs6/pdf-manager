@@ -2519,3 +2519,225 @@ def replace_text_in_pdf(
     out = doc.tobytes()
     doc.close()
     return out
+
+
+# ---------------------------------------------------------------------------
+# Table extraction (PyMuPDF built-in table finder)
+# ---------------------------------------------------------------------------
+
+def extract_tables(
+    pdf_bytes: bytes,
+    pages: Optional[List[int]] = None,
+    password: Optional[str] = None,
+) -> List[Dict]:
+    """Extract tables from PDF pages using PyMuPDF's find_tables().
+
+    Returns a list of dicts, each with:
+      - page: 1-based page number
+      - table_index: 0-based index on that page
+      - rows: list of lists (cell text strings)
+      - bbox: (x0, y0, x1, y1) bounding box
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    results: List[Dict] = []
+    page_indices = [p - 1 for p in pages] if pages else range(len(doc))
+
+    for idx in page_indices:
+        if idx < 0 or idx >= len(doc):
+            continue
+        page = doc[idx]
+        tables = page.find_tables()
+        for t_idx, table in enumerate(tables):
+            rows = table.extract()  # list of lists
+            # Replace None cells with empty strings
+            clean_rows = [
+                [cell if cell is not None else "" for cell in row]
+                for row in rows
+            ]
+            results.append({
+                "page": idx + 1,
+                "table_index": t_idx,
+                "rows": clean_rows,
+                "bbox": tuple(table.bbox),
+            })
+
+    doc.close()
+    return results
+
+
+# ---------------------------------------------------------------------------
+# PDF to Markdown conversion
+# ---------------------------------------------------------------------------
+
+def pdf_to_markdown(
+    pdf_bytes: bytes,
+    pages: Optional[List[int]] = None,
+    password: Optional[str] = None,
+) -> str:
+    """Convert PDF text to Markdown using font-size heuristics for headings.
+
+    Uses PyMuPDF's text dict to detect heading levels based on font size,
+    bold text, and list patterns.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    page_indices = [p - 1 for p in pages] if pages else range(len(doc))
+    md_parts: List[str] = []
+
+    for idx in page_indices:
+        if idx < 0 or idx >= len(doc):
+            continue
+        page = doc[idx]
+        blocks = page.get_text("dict")["blocks"]
+
+        # Collect all font sizes to determine heading thresholds
+        all_sizes: List[float] = []
+        for block in blocks:
+            if block.get("type") != 0:  # text blocks only
+                continue
+            for line in block.get("lines", []):
+                for span in line.get("spans", []):
+                    if span["text"].strip():
+                        all_sizes.append(span["size"])
+
+        if not all_sizes:
+            continue
+
+        body_size = max(set(all_sizes), key=all_sizes.count)  # most common = body
+
+        page_lines: List[str] = []
+        for block in blocks:
+            if block.get("type") == 1:
+                # Image block — note it
+                page_lines.append("![image](embedded-image)")
+                page_lines.append("")
+                continue
+            if block.get("type") != 0:
+                continue
+
+            for line in block.get("lines", []):
+                line_text = ""
+                line_size = 0.0
+                is_bold = False
+                for span in line.get("spans", []):
+                    text = span["text"]
+                    line_text += text
+                    line_size = max(line_size, span["size"])
+                    if "bold" in span.get("font", "").lower():
+                        is_bold = True
+
+                line_text = line_text.strip()
+                if not line_text:
+                    page_lines.append("")
+                    continue
+
+                # Heading detection by font size relative to body
+                if line_size >= body_size * 1.8:
+                    page_lines.append(f"# {line_text}")
+                elif line_size >= body_size * 1.4:
+                    page_lines.append(f"## {line_text}")
+                elif line_size >= body_size * 1.15:
+                    page_lines.append(f"### {line_text}")
+                elif is_bold and len(line_text) < 120:
+                    page_lines.append(f"**{line_text}**")
+                else:
+                    # Detect list items
+                    stripped = line_text.lstrip()
+                    if stripped and stripped[0] in ("\u2022", "\u25cf", "\u25cb", "\u25aa", "\u2013", "\u2014"):
+                        page_lines.append(f"- {stripped[1:].strip()}")
+                    elif len(stripped) > 2 and stripped[0].isdigit() and stripped[1] in (".", ")"):
+                        page_lines.append(f"{stripped[0]}. {stripped[2:].strip()}")
+                    else:
+                        page_lines.append(line_text)
+
+            page_lines.append("")  # block separator
+
+        if page_lines:
+            md_parts.append(f"<!-- Page {idx + 1} -->\n")
+            md_parts.append("\n".join(page_lines))
+            md_parts.append("\n---\n")
+
+    doc.close()
+    return "\n".join(md_parts).strip()
+
+
+# ---------------------------------------------------------------------------
+# Barcode / QR code detection
+# ---------------------------------------------------------------------------
+
+try:
+    from pyzbar import pyzbar as _pyzbar
+    _HAS_PYZBAR = True
+except ImportError:
+    _pyzbar = None  # type: ignore[assignment]
+    _HAS_PYZBAR = False
+
+
+def detect_barcodes(
+    pdf_bytes: bytes,
+    pages: Optional[List[int]] = None,
+    dpi: int = 200,
+    password: Optional[str] = None,
+) -> List[Dict]:
+    """Detect barcodes and QR codes on PDF pages.
+
+    Renders each page as an image and scans with pyzbar.
+    Returns a list of dicts:
+      - page: 1-based page number
+      - type: barcode type (e.g. "QRCODE", "EAN13", "CODE128")
+      - data: decoded text
+      - bbox: (x, y, w, h) pixel bounding box on the rendered image
+    """
+    if not _HAS_PYZBAR:
+        raise PDFOpError(
+            "Barcode detection requires the 'pyzbar' library. "
+            "Install it with: pip install pyzbar"
+        )
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    page_indices = [p - 1 for p in pages] if pages else range(len(doc))
+    results: List[Dict] = []
+    mat = fitz.Matrix(dpi / 72, dpi / 72)
+
+    for idx in page_indices:
+        if idx < 0 or idx >= len(doc):
+            continue
+        page = doc[idx]
+        pix = page.get_pixmap(matrix=mat)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+        decoded = _pyzbar.decode(img)
+        for barcode in decoded:
+            rect = barcode.rect
+            results.append({
+                "page": idx + 1,
+                "type": barcode.type,
+                "data": barcode.data.decode("utf-8", errors="replace"),
+                "bbox": (rect.left, rect.top, rect.width, rect.height),
+            })
+
+    doc.close()
+    return results

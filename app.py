@@ -74,6 +74,9 @@ from pdf_ops import (
     split_by_ranges,
     url_to_pdf,
     watermark_pdf,
+    extract_tables,
+    pdf_to_markdown,
+    detect_barcodes,
 )
 
 _VERSION = "0.6.0"
@@ -190,6 +193,9 @@ TOOL_GROUPS = {
         "💧 Watermark / Stamp": "watermark",
         "🖼️ Extract Images": "extractimg",
         "🔗 Links": "links",
+        "📊 Tables": "tables",
+        "📝 PDF → Markdown": "pdf2md",
+        "📱 Barcode / QR": "barcode",
     },
     "View & Annotate": {
         "👁️ PDF Viewer": "viewer",
@@ -3322,6 +3328,235 @@ def render_link_extractor() -> None:
         )
 
 
+# ── Tool: Table Extraction ────────────────────────────────────────────────────
+def render_tables() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Table Extraction")
+    st.write("Extract tables from PDF pages and download as CSV or Excel.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="tables_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="tables_pw")
+
+    try:
+        n_pages = page_count(base_bytes, password=pw or None)
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    pages_text = st.text_input(
+        f"Pages to scan (blank = all {n_pages} pages, e.g. 1,3-5)",
+        value="", key="tables_pages",
+    )
+
+    if st.button("Extract Tables", type="primary", key="tables_btn"):
+        try:
+            sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
+            with st.spinner("Scanning pages for tables..."):
+                tables = extract_tables(base_bytes, pages=sel_pages, password=pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        if not tables:
+            st.info("No tables found on the selected pages.")
+            return
+
+        st.success(f"Found **{len(tables)}** table(s).")
+        st.session_state["_tables_result"] = tables
+        st.session_state["_tables_src_name"] = base_name
+
+    # Display cached results
+    tables = st.session_state.get("_tables_result")
+    src_name = st.session_state.get("_tables_src_name", "pdf")
+    if not tables:
+        return
+
+    import pandas as pd
+
+    for i, tbl in enumerate(tables):
+        rows = tbl["rows"]
+        pg = tbl["page"]
+        if not rows:
+            continue
+
+        with st.expander(f"Table {i + 1} — Page {pg} ({len(rows)} rows)", expanded=(i == 0)):
+            # Use first row as header if it looks like one
+            if len(rows) > 1:
+                df = pd.DataFrame(rows[1:], columns=rows[0])
+            else:
+                df = pd.DataFrame(rows)
+
+            st.dataframe(df, use_container_width=True)
+
+            # CSV download
+            csv_data = df.to_csv(index=False).encode("utf-8")
+            st.download_button(
+                "Download CSV",
+                data=csv_data,
+                file_name=f"{src_name}_table{i + 1}_p{pg}.csv",
+                mime="text/csv",
+                key=f"tables_csv_{i}",
+            )
+
+            # Excel download
+            try:
+                excel_buf = io.BytesIO()
+                df.to_excel(excel_buf, index=False, engine="openpyxl")
+                excel_buf.seek(0)
+                st.download_button(
+                    "Download Excel",
+                    data=excel_buf.getvalue(),
+                    file_name=f"{src_name}_table{i + 1}_p{pg}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key=f"tables_xlsx_{i}",
+                )
+            except Exception:
+                pass  # openpyxl not installed — CSV is always available
+
+
+# ── Tool: PDF to Markdown ────────────────────────────────────────────────────
+def render_pdf2md() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("PDF to Markdown")
+    st.write("Convert PDF content to structured Markdown with headings, lists, and paragraphs.")
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="pdf2md_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="pdf2md_pw")
+
+    try:
+        n_pages = page_count(base_bytes, password=pw or None)
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    pages_text = st.text_input(
+        f"Pages to convert (blank = all {n_pages} pages)",
+        value="", key="pdf2md_pages",
+    )
+
+    if st.button("Convert to Markdown", type="primary", key="pdf2md_btn"):
+        try:
+            sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
+            with st.spinner("Converting to Markdown..."):
+                md_text = pdf_to_markdown(base_bytes, pages=sel_pages, password=pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        if not md_text.strip():
+            st.info("No text content found in the selected pages.")
+            return
+
+        st.session_state["_pdf2md_result"] = md_text
+        st.session_state["_pdf2md_src_name"] = base_name
+
+    md_text = st.session_state.get("_pdf2md_result")
+    src_name = st.session_state.get("_pdf2md_src_name", "pdf")
+    if not md_text:
+        return
+
+    st.success(f"Converted — {len(md_text):,} characters")
+
+    view_mode = st.radio("View", ["Rendered", "Raw Markdown"], horizontal=True, key="pdf2md_view")
+    if view_mode == "Rendered":
+        st.markdown(md_text)
+    else:
+        st.code(md_text, language="markdown")
+
+    st.download_button(
+        "Download .md file",
+        data=md_text.encode("utf-8"),
+        file_name=f"{src_name}.md",
+        mime="text/markdown",
+        key="pdf2md_dl",
+    )
+
+
+# ── Tool: Barcode / QR Detection ─────────────────────────────────────────────
+def render_barcode() -> None:
+    pdf_map, pdf_names = _get_pdfs()
+
+    st.subheader("Barcode & QR Code Detection")
+    st.write("Scan PDF pages for barcodes and QR codes.")
+
+    # Check for pyzbar availability
+    try:
+        from pdf_ops import _HAS_PYZBAR
+        if not _HAS_PYZBAR:
+            st.warning(
+                "The **pyzbar** library is not installed. "
+                "Install it with `pip install pyzbar` to enable barcode detection. "
+                "On Windows you also need the [Visual C++ Redistributable]"
+                "(https://aka.ms/vs/17/release/vc_redist.x64.exe)."
+            )
+            return
+    except ImportError:
+        pass
+
+    base_name = st.selectbox("Choose a PDF", options=pdf_names, key="barcode_pdf")
+    base_bytes = pdf_map[base_name]
+    pw = st.text_input("Password (if encrypted)", type="password", key="barcode_pw")
+
+    try:
+        n_pages = page_count(base_bytes, password=pw or None)
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    pages_text = st.text_input(
+        f"Pages to scan (blank = all {n_pages} pages)",
+        value="", key="barcode_pages",
+    )
+
+    col1, col2 = st.columns(2)
+    with col1:
+        dpi = st.slider("Scan DPI (higher = more accurate but slower)", 100, 400, 200, 50, key="barcode_dpi")
+
+    if st.button("Scan for Barcodes", type="primary", key="barcode_btn"):
+        try:
+            sel_pages = parse_pages_list(pages_text) if pages_text.strip() else None
+            with st.spinner("Scanning pages for barcodes..."):
+                results = detect_barcodes(base_bytes, pages=sel_pages, dpi=dpi, password=pw or None)
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        if not results:
+            st.info("No barcodes or QR codes found on the selected pages.")
+            return
+
+        st.session_state["_barcode_result"] = results
+        st.session_state["_barcode_src_name"] = base_name
+
+    results = st.session_state.get("_barcode_result")
+    src_name = st.session_state.get("_barcode_src_name", "pdf")
+    if not results:
+        return
+
+    qr_count = sum(1 for r in results if r["type"] == "QRCODE")
+    bar_count = len(results) - qr_count
+    st.success(f"Found **{len(results)}** code(s): {qr_count} QR, {bar_count} barcode(s).")
+
+    import pandas as pd
+    df = pd.DataFrame(results)
+    df.columns = ["Page", "Type", "Data", "Bbox"]
+    display_df = df[["Page", "Type", "Data"]]
+    st.dataframe(display_df, use_container_width=True)
+
+    csv = df.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        "Download results as CSV",
+        data=csv,
+        file_name=f"{src_name}_barcodes.csv",
+        mime="text/csv",
+        key="barcode_csv_dl",
+    )
+
+
 # ── Route to active tool ─────────────────────────────────────────────────────
 _TOOL_RENDERERS = {
     "home": render_home,
@@ -3380,6 +3615,9 @@ _TOOL_RENDERERS["viewer"] = render_viewer
 _TOOL_RENDERERS["annotate"] = render_annotate
 _TOOL_RENDERERS["sidebyside"] = render_side_by_side
 _TOOL_RENDERERS["links"] = render_link_extractor
+_TOOL_RENDERERS["tables"] = render_tables
+_TOOL_RENDERERS["pdf2md"] = render_pdf2md
+_TOOL_RENDERERS["barcode"] = render_barcode
 
 from auth import render_inline_login_prompt
 from ads import render_tool_top

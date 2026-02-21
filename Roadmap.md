@@ -88,10 +88,10 @@ Here are high-value additions (grouped by "users actually want this"):
 
 ### Content & data
 
-- [ ] Table extraction to CSV/Excel (camelot / tabula)
-- [ ] PDF to Markdown (structured conversion preserving headings/lists)
+- [x] Table extraction to CSV/Excel (PyMuPDF find_tables)
+- [x] PDF to Markdown (structured conversion preserving headings/lists)
 - [ ] Summarize PDF (LLM-powered summary via OpenAI/Ollama integration)
-- [ ] Barcode/QR detection (find and decode barcodes on pages)
+- [x] Barcode/QR detection (find and decode barcodes on pages via pyzbar)
 - [x] Link extractor (list all hyperlinks with page numbers)
 
 ### Accessibility & compliance
