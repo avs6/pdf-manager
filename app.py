@@ -502,6 +502,10 @@ with st.sidebar:
             set_tool("login")
             st.rerun()
 
+    # Sidebar ad (free users only)
+    from ads import render_sidebar_ad
+    render_sidebar_ad()
+
 
 # ── Main area ─────────────────────────────────────────────────────────────────
 active_tool = st.session_state["active_tool"]
@@ -515,6 +519,10 @@ def render_home() -> None:
         <div class="tagline">Local-first PDF toolkit &mdash; no uploads, no tracking, no compromises</div>
     </div>
     """, unsafe_allow_html=True)
+
+    # Home page ad banner (free users only)
+    from ads import render_home_banner
+    render_home_banner()
 
     # Quick action ribbon (STICKY)
     st.markdown('<div class="ribbon-sticky"><div class="ribbon-wrap">', unsafe_allow_html=True)
@@ -3374,6 +3382,7 @@ _TOOL_RENDERERS["sidebyside"] = render_side_by_side
 _TOOL_RENDERERS["links"] = render_link_extractor
 
 from auth import render_inline_login_prompt
+from ads import render_tool_top
 
 if active_tool == "login":
     # Dedicated login page (from sidebar sign-in button)
@@ -3381,6 +3390,9 @@ if active_tool == "login":
 elif active_tool not in FREE_TOOLS and not st.session_state.get("authenticated", False):
     render_inline_login_prompt(active_tool, _TOOL_KEY_TO_LABEL.get(active_tool, active_tool))
 else:
+    # Show ad banner at top of free tools (not home — it has its own banner)
+    if active_tool in FREE_TOOLS and active_tool != "home":
+        render_tool_top(active_tool)
     renderer = _TOOL_RENDERERS.get(active_tool, render_home)
     renderer()
 _end_shell()
