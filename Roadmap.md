@@ -121,3 +121,61 @@ Here are high-value additions (grouped by "users actually want this"):
 - [ ] Parallel OCR (OCR pages concurrently for large documents)
 - [ ] Incremental thumbnails (generate thumbnails on scroll instead of upfront)
 - [ ] File size analyzer (breakdown of what's consuming space: images, fonts, metadata)
+
+---
+
+## Acrobat-Inspired Features
+
+### Inline editing
+
+- [ ] Edit PDF text inline (click text blocks to modify content, font, size, color)
+- [ ] Edit/replace images inline (swap, resize, reposition embedded images)
+- [ ] Add text boxes / callouts (place new text anywhere on a page)
+- [ ] Spell check (scan text layer for spelling errors)
+
+### Markup & review
+
+- [ ] Comment threads (reply chains on annotations)
+- [ ] Strikethrough / underline text markup annotations
+- [ ] Stamp library (Approved, Draft, Confidential, Reviewed — predefined stamps)
+- [ ] Measure tool (distances, perimeters, areas on technical drawings)
+- [ ] Audio / video attachment (embed rich media into PDF pages)
+
+### Advanced forms
+
+- [ ] Create form fields from scratch (text fields, checkboxes, radio buttons, dropdowns)
+- [ ] Calculate fields (formulas across form fields — sum, product, etc.)
+- [ ] Form field validation (required fields, format masks for date/phone/email)
+- [ ] Export/import form data (FDF/XFDF import/export)
+
+### Sign & certify
+
+- [ ] Electronic signature (draw/type/upload signature image, place on page)
+- [ ] Signature fields (add designated sign-here fields)
+- [ ] Certificate-based signing (sign with PFX/P12 file)
+
+### Additional conversions
+
+- [ ] PDF to Excel/spreadsheet (direct structured conversion)
+- [ ] HTML file to PDF (render local HTML files, not just URLs)
+- [ ] Excel/CSV to PDF (tabular data to formatted PDF)
+- [ ] Scan to PDF (capture from camera/scanner directly)
+
+### Organization & legal
+
+- [ ] Bates numbering (sequential legal numbering across pages/documents)
+- [ ] Page labels (custom numbering schemes — i, ii, iii then 1, 2, 3)
+- [ ] Attachment panel (embed files of any type inside the PDF)
+- [ ] Page transitions (slide-style transitions for presentation mode)
+
+### Advanced accessibility
+
+- [ ] Tag editor (view/edit PDF tag tree for accessibility)
+- [ ] Reading order tool (reorder content for screen readers)
+- [ ] Auto-tag document (generate tags from content structure)
+
+### Advanced protection
+
+- [ ] Redact by pattern (auto-find SSNs, emails, phone numbers via regex)
+- [ ] Document certification (allow only specific changes after certifying)
+- [ ] Document ID / versioning (track versions with unique IDs)
