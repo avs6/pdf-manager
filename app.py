@@ -192,6 +192,10 @@ TOOL_GROUPS = {
         "💧 Watermark / Stamp": "watermark",
         "🖼️ Extract Images": "extractimg",
     },
+    "View & Annotate": {
+        "👁️ PDF Viewer": "viewer",
+        "✏️ Annotate": "annotate",
+    },
     "Review & Security": {
         "📊 Diff / Compare": "diff",
         "📋 Audit Report": "audit",
@@ -3308,6 +3312,11 @@ _TOOL_RENDERERS = {
     "securityhub": render_securityhub,
     "fileshub": render_fileshub,
 }
+
+# ── Viewer & Annotate (external module) ──────────────────────────────────────
+from viewer import render_viewer, render_annotate
+_TOOL_RENDERERS["viewer"] = render_viewer
+_TOOL_RENDERERS["annotate"] = render_annotate
 
 renderer = _TOOL_RENDERERS.get(active_tool, render_home)
 renderer()

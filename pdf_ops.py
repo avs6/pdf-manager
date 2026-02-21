@@ -2116,3 +2116,254 @@ def flatten_selective(
     new_doc.close()
     doc.close()
     return out
+
+
+# ── Viewer & Annotation helpers ──────────────────────────────────────────────
+
+def render_page_image(
+    pdf_bytes: bytes,
+    page_num: int,
+    dpi: int = 150,
+    password: Optional[str] = None,
+) -> Tuple[bytes, float, float]:
+    """Render a single page as PNG at *dpi*. Returns (png_bytes, width_pts, height_pts)."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    idx = page_num - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise PDFOpError(f"Page {page_num} out of range (1..{len(doc)})")
+
+    page = doc[idx]
+    pix = page.get_pixmap(dpi=dpi, alpha=False)
+    png_bytes = pix.tobytes("png")
+    w_pts, h_pts = page.rect.width, page.rect.height
+    doc.close()
+    return png_bytes, w_pts, h_pts
+
+
+def apply_text_markup(
+    pdf_bytes: bytes,
+    search_text: str,
+    markup_type: str,
+    pages: Optional[List[int]] = None,
+    color: Optional[Tuple[float, float, float]] = None,
+    password: Optional[str] = None,
+) -> Tuple[bytes, int]:
+    """
+    Add highlight / underline / strikethrough annotations on every occurrence
+    of *search_text*. Returns (modified_pdf_bytes, match_count).
+    """
+    if not search_text.strip():
+        raise PDFOpError("Search text cannot be empty.")
+    if markup_type not in ("highlight", "underline", "strikethrough"):
+        raise PDFOpError(f"Unknown markup type: {markup_type}")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    if pages is not None:
+        for p in pages:
+            if p < 1 or p > n:
+                doc.close()
+                raise PDFOpError(f"Page {p} out of range (1..{n})")
+        target = set(pages)
+    else:
+        target = set(range(1, n + 1))
+
+    _adder = {
+        "highlight": "add_highlight_annot",
+        "underline": "add_underline_annot",
+        "strikethrough": "add_strikeout_annot",
+    }
+    method_name = _adder[markup_type]
+    default_colors = {
+        "highlight": (1, 1, 0),
+        "underline": (0, 0, 1),
+        "strikethrough": (1, 0, 0),
+    }
+    annot_color = color or default_colors[markup_type]
+
+    total = 0
+    for i in range(n):
+        if (i + 1) not in target:
+            continue
+        page = doc[i]
+        quads = page.search_for(search_text, quads=True)
+        for q in quads:
+            annot = getattr(page, method_name)(q)
+            annot.set_colors(stroke=annot_color)
+            annot.update()
+            total += 1
+
+    out = doc.tobytes()
+    doc.close()
+    return out, total
+
+
+def apply_canvas_annotations(
+    pdf_bytes: bytes,
+    page_num: int,
+    canvas_objects: List[Dict],
+    img_width: float,
+    img_height: float,
+    password: Optional[str] = None,
+) -> bytes:
+    """
+    Burn fabric.js canvas objects (from streamlit-drawable-canvas) into the PDF page.
+    Handles: path (freehand), rect, circle, i-text / textbox.
+    """
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    idx = page_num - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise PDFOpError(f"Page {page_num} out of range (1..{len(doc)})")
+
+    page = doc[idx]
+    pw, ph = page.rect.width, page.rect.height
+    sx = pw / img_width
+    sy = ph / img_height
+
+    def _hex_to_rgb(hex_str: str) -> Tuple[float, float, float]:
+        hex_str = hex_str.lstrip("#")
+        if len(hex_str) == 3:
+            hex_str = "".join(c * 2 for c in hex_str)
+        r, g, b = int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16)
+        return (r / 255.0, g / 255.0, b / 255.0)
+
+    for obj in canvas_objects:
+        otype = obj.get("type", "")
+        stroke_hex = obj.get("stroke", "#000000") or "#000000"
+        fill_hex = obj.get("fill", "")
+        stroke_w = obj.get("strokeWidth", 2) * sx
+        stroke_rgb = _hex_to_rgb(stroke_hex)
+        fill_rgb = _hex_to_rgb(fill_hex) if fill_hex and fill_hex != "transparent" else None
+
+        if otype == "path":
+            path_cmds = obj.get("path", [])
+            if not path_cmds:
+                continue
+            shape = page.new_shape()
+            started = False
+            last_pt = None
+            for cmd in path_cmds:
+                if not cmd:
+                    continue
+                op = cmd[0]
+                if op == "M" and len(cmd) >= 3:
+                    last_pt = fitz.Point(cmd[1] * sx, cmd[2] * sy)
+                    started = True
+                elif op == "L" and len(cmd) >= 3 and started:
+                    new_pt = fitz.Point(cmd[1] * sx, cmd[2] * sy)
+                    shape.draw_line(last_pt, new_pt)
+                    last_pt = new_pt
+                elif op == "Q" and len(cmd) >= 5 and started:
+                    new_pt = fitz.Point(cmd[3] * sx, cmd[4] * sy)
+                    shape.draw_line(last_pt, new_pt)
+                    last_pt = new_pt
+            shape.finish(color=stroke_rgb, width=stroke_w)
+            shape.commit()
+
+        elif otype == "rect":
+            left = obj.get("left", 0) * sx
+            top = obj.get("top", 0) * sy
+            w = obj.get("width", 0) * obj.get("scaleX", 1) * sx
+            h = obj.get("height", 0) * obj.get("scaleY", 1) * sy
+            rect = fitz.Rect(left, top, left + w, top + h)
+            shape = page.new_shape()
+            shape.draw_rect(rect)
+            shape.finish(color=stroke_rgb, fill=fill_rgb, width=stroke_w)
+            shape.commit()
+
+        elif otype == "circle":
+            left = obj.get("left", 0) * sx
+            top = obj.get("top", 0) * sy
+            rx = obj.get("rx", obj.get("radius", 0)) * obj.get("scaleX", 1) * sx
+            ry = obj.get("ry", obj.get("radius", 0)) * obj.get("scaleY", 1) * sy
+            center = fitz.Point(left + rx, top + ry)
+            rect = fitz.Rect(center.x - rx, center.y - ry, center.x + rx, center.y + ry)
+            shape = page.new_shape()
+            shape.draw_oval(rect)
+            shape.finish(color=stroke_rgb, fill=fill_rgb, width=stroke_w)
+            shape.commit()
+
+        elif otype in ("i-text", "textbox", "text"):
+            left = obj.get("left", 0) * sx
+            top = obj.get("top", 0) * sy
+            txt = obj.get("text", "")
+            font_size = obj.get("fontSize", 16) * sy
+            if txt:
+                text_color = _hex_to_rgb(fill_hex) if fill_hex and fill_hex != "transparent" else stroke_rgb
+                shape = page.new_shape()
+                shape.insert_text(
+                    fitz.Point(left, top + font_size),
+                    txt,
+                    fontsize=font_size,
+                    color=text_color,
+                )
+                shape.commit()
+
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def add_sticky_note(
+    pdf_bytes: bytes,
+    page_num: int,
+    x_pt: float,
+    y_pt: float,
+    text: str,
+    icon: str = "Note",
+    color: Optional[Tuple[float, float, float]] = None,
+    password: Optional[str] = None,
+) -> bytes:
+    """Add a sticky-note (text annotation) at the given point coordinates."""
+    if not text.strip():
+        raise PDFOpError("Note text cannot be empty.")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    idx = page_num - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise PDFOpError(f"Page {page_num} out of range (1..{len(doc)})")
+
+    page = doc[idx]
+    annot = page.add_text_annot(fitz.Point(x_pt, y_pt), text, icon=icon)
+    if color:
+        annot.set_colors(stroke=color)
+        annot.update()
+
+    out = doc.tobytes()
+    doc.close()
+    return out

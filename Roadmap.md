@@ -74,8 +74,8 @@ Here are high-value additions (grouped by "users actually want this"):
 
 ### Viewing & annotation
 
-- [ ] In-app PDF viewer (render pages inline with zoom/pan)
-- [ ] Annotation overlay (sticky notes, highlights, freehand drawings)
+- [x] In-app PDF viewer (render pages inline with zoom/pan)
+- [x] Annotation overlay (sticky notes, highlights, freehand drawings)
 - [ ] Side-by-side view (view two PDFs next to each other for manual comparison)
 - [ ] Dark mode PDF rendering (invert colors for comfortable reading)
 
