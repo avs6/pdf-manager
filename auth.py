@@ -299,3 +299,56 @@ def render_logout_button() -> None:
             st.session_state[key] = None
         st.session_state["authenticated"] = False
         st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Inline login prompt (shown when a premium tool is accessed without auth)
+# ---------------------------------------------------------------------------
+
+def render_inline_login_prompt(tool_key: str = "", tool_label: str = "") -> None:
+    """Render a compact sign-in card inline when a premium tool is accessed."""
+    app_url = os.getenv("APP_URL", "http://localhost:8443")
+
+    display_name = tool_label or tool_key
+    st.markdown(
+        f"""
+        <div style="text-align:center; margin: 3rem auto; max-width: 480px;
+                    padding: 2rem; border-radius: 12px;
+                    background: rgba(255,255,255,0.05);
+                    border: 1px solid rgba(255,255,255,0.12);">
+            <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">🔒</div>
+            <h2 style="margin:0 0 0.5rem;">Premium Tool</h2>
+            <p style="opacity:0.7; margin-bottom: 1.5rem;">
+                <strong>{display_name}</strong> requires a free account.
+                Sign in to unlock all premium tools.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        # Firebase UI widget
+        api_key = os.getenv("FIREBASE_API_KEY", "")
+        if api_key:
+            html = _build_firebase_ui_html(app_url)
+            st.components.v1.html(html, height=400, scrolling=False)
+        else:
+            st.info(
+                "Social login is not configured. "
+                "Set FIREBASE_API_KEY, FIREBASE_AUTH_DOMAIN, and "
+                "FIREBASE_PROJECT_ID in your .env file to enable it."
+            )
+
+        # Admin bypass
+        with st.expander("Admin Login"):
+            with st.form("admin_login_inline_form"):
+                username = st.text_input("Username")
+                password = st.text_input("Password", type="password")
+                submitted = st.form_submit_button("Log in", use_container_width=True)
+                if submitted:
+                    if try_admin_login(username, password):
+                        st.rerun()
+                    else:
+                        st.error("Invalid credentials.")

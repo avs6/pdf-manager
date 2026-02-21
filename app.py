@@ -147,13 +147,10 @@ footer {
 </style>
 """, unsafe_allow_html=True)
 
-# ── Auth gate ─────────────────────────────────────────────────────────────────
+# ── Auth (no full gate — freemium model) ──────────────────────────────────────
 from auth import init_auth_state, check_auth_callback, render_login_page
 init_auth_state()
 check_auth_callback()
-if not st.session_state.get("authenticated", False):
-    render_login_page()
-    st.stop()
 
 # ── Pipeline operation definitions ────────────────────────────────────────────
 PIPELINE_OPS = {
@@ -210,6 +207,9 @@ TOOL_GROUPS = {
         "📂 Files & History": "fileshub",
     },
 }
+
+# ── Free / Premium tier classification ────────────────────────────────────────
+FREE_TOOLS = {"home", "merge", "split", "edit", "extract", "convert", "search", "watermark", "viewer"}
 
 # Build reverse lookup: tool_key -> display label
 _TOOL_KEY_TO_LABEL: Dict[str, str] = {}
@@ -480,20 +480,27 @@ with st.sidebar:
     st.markdown("---")
 
     # Tool group navigation
+    is_authed = st.session_state.get("authenticated", False)
     for group_name, tools in TOOL_GROUPS.items():
         # auto-expand only the group that contains the active tool
         contains_active = active in tools.values()
 
         with st.expander(group_name, expanded=contains_active):
             for label, key in tools.items():
+                display_label = label if (is_authed or key in FREE_TOOLS) else f"🔒 {label}"
                 btn_type = "primary" if active == key else "secondary"
-                if st.button(label, type=btn_type, key=f"nav_{key}", use_container_width=True):
+                if st.button(display_label, type=btn_type, key=f"nav_{key}", use_container_width=True):
                     set_tool(key)
                     st.rerun()
 
     st.markdown("---")
     from auth import render_logout_button
-    render_logout_button()
+    if is_authed:
+        render_logout_button()
+    else:
+        if st.button("🔑 Sign in", key="nav_signin", use_container_width=True):
+            set_tool("login")
+            st.rerun()
 
 
 # ── Main area ─────────────────────────────────────────────────────────────────
@@ -3366,6 +3373,14 @@ _TOOL_RENDERERS["annotate"] = render_annotate
 _TOOL_RENDERERS["sidebyside"] = render_side_by_side
 _TOOL_RENDERERS["links"] = render_link_extractor
 
-renderer = _TOOL_RENDERERS.get(active_tool, render_home)
-renderer()
+from auth import render_inline_login_prompt
+
+if active_tool == "login":
+    # Dedicated login page (from sidebar sign-in button)
+    render_login_page()
+elif active_tool not in FREE_TOOLS and not st.session_state.get("authenticated", False):
+    render_inline_login_prompt(active_tool, _TOOL_KEY_TO_LABEL.get(active_tool, active_tool))
+else:
+    renderer = _TOOL_RENDERERS.get(active_tool, render_home)
+    renderer()
 _end_shell()
