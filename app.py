@@ -553,6 +553,54 @@ def render_home() -> None:
 
     st.markdown('</div></div>', unsafe_allow_html=True)
 
+    # ── URL to PDF section ────────────────────────────────────────────────
+    with st.expander("🌐 Convert a webpage to PDF", expanded=False):
+        url_col1, url_col2 = st.columns([3, 1])
+        with url_col1:
+            url_input = st.text_input(
+                "Enter a URL",
+                placeholder="https://example.com",
+                key="home_url_input",
+                label_visibility="collapsed",
+            )
+        with url_col2:
+            url_btn = st.button("Convert to PDF", key="home_url_btn", use_container_width=True)
+
+        if url_btn and url_input:
+            url = url_input.strip()
+            if not url.startswith(("http://", "https://")):
+                url = "https://" + url
+            try:
+                with st.spinner(f"Fetching and converting {url} ..."):
+                    pdf_data = url_to_pdf(url)
+                # Derive a filename from the URL
+                from urllib.parse import urlparse
+                hostname = urlparse(url).hostname or "webpage"
+                fname = hostname.replace(".", "_") + ".pdf"
+
+                st.success(f"Converted — {len(pdf_data):,} bytes")
+                dl_col, add_col = st.columns(2)
+                with dl_col:
+                    st.download_button(
+                        "Download PDF",
+                        data=pdf_data,
+                        file_name=fname,
+                        mime="application/pdf",
+                        key="home_url_dl",
+                    )
+                with add_col:
+                    if st.button("Add to workspace", key="home_url_add"):
+                        existing = st.session_state.get("pdfs", [])
+                        fid = hashlib.md5(pdf_data[:1024]).hexdigest()[:6]
+                        unique_name = f"{fname} \u00b7 {fid}"
+                        existing.append((unique_name, pdf_data))
+                        st.session_state["pdfs"] = existing
+                        st.rerun()
+            except PDFOpError as e:
+                st.error(str(e))
+        elif url_btn and not url_input:
+            st.warning("Please enter a URL first.")
+
     uploaded = st.file_uploader(
         "Upload PDFs, DOCX, or PPTX files",
         type=["pdf", "docx", "pptx"],
