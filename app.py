@@ -3911,6 +3911,47 @@ def render_replace_page() -> None:
 
 
 # ── Tool: Email Result ────────────────────────────────────────────────────────
+def _upload_to_gdrive(pdf_map: Dict[str, bytes], names: List[str]) -> List[Tuple[str, str | None, str | None]]:
+    """Upload PDFs to Google Drive. Returns list of (name, link_or_None, error_or_None)."""
+    from googleapiclient.discovery import build as _gd_build
+    from googleapiclient.http import MediaIoBaseUpload as _MediaUpload
+    from google.oauth2.service_account import Credentials as _SACreds
+
+    creds_path = os.environ.get("GOOGLE_DRIVE_CREDENTIALS_JSON", "")
+    folder_id = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", "")
+    creds = _SACreds.from_service_account_file(
+        creds_path, scopes=["https://www.googleapis.com/auth/drive.file"]
+    )
+    service = _gd_build("drive", "v3", credentials=creds)
+
+    results: List[Tuple[str, str | None, str | None]] = []
+    for name in names:
+        file_metadata: dict = {"name": name.replace(" ", "_")}
+        if folder_id.strip():
+            file_metadata["parents"] = [folder_id.strip()]
+        media = _MediaUpload(io.BytesIO(pdf_map[name]), mimetype="application/pdf")
+        try:
+            uploaded = service.files().create(
+                body=file_metadata, media_body=media, fields="id,webViewLink"
+            ).execute()
+            link = uploaded.get("webViewLink", f"https://drive.google.com/file/d/{uploaded['id']}/view")
+            results.append((name, link, None))
+        except Exception as e:
+            results.append((name, None, str(e)))
+    return results
+
+
+def _is_gdrive_configured() -> bool:
+    """Check if Google Drive service account is configured and libraries are available."""
+    try:
+        from googleapiclient.discovery import build as _gd_build  # noqa: F401
+        from google.oauth2.service_account import Credentials as _SACreds  # noqa: F401
+    except ImportError:
+        return False
+    creds_path = os.environ.get("GOOGLE_DRIVE_CREDENTIALS_JSON", "")
+    return bool(creds_path) and os.path.isfile(creds_path)
+
+
 def render_email_result() -> None:
     import smtplib
     from email.mime.multipart import MIMEMultipart
@@ -3919,7 +3960,7 @@ def render_email_result() -> None:
     from email import encoders
 
     st.subheader("Email Result")
-    st.write("Send processed PDFs as email attachments via SMTP.")
+    st.write("Enter your email address to receive your processed PDFs.")
 
     smtp_host = os.environ.get("SMTP_HOST", "")
     smtp_port = os.environ.get("SMTP_PORT", "587")
@@ -3929,35 +3970,64 @@ def render_email_result() -> None:
 
     if not smtp_host or not smtp_user or not smtp_password:
         st.info(
-            "**SMTP is not configured.** To enable email, set the following "
-            "environment variables (or add them to your `.env` file):\n\n"
+            "**Email service is not configured.** To enable this feature, "
+            "the administrator must set the following environment variables:\n\n"
             "```\nSMTP_HOST=smtp.gmail.com\nSMTP_PORT=587\n"
-            "SMTP_USER=you@gmail.com\nSMTP_PASSWORD=your-app-password\n"
-            "SMTP_FROM=you@gmail.com  # optional, defaults to SMTP_USER\n```"
+            "SMTP_USER=<sender-email>\nSMTP_PASSWORD=<app-password>\n"
+            "SMTP_FROM=<sender-email>\n```"
         )
         return
 
     pdf_map, pdf_names = _get_pdfs()
 
-    selected = st.multiselect("Select PDF(s) to attach", options=pdf_names, default=pdf_names[:1], key="email_pdfs")
-    recipient = st.text_input("Recipient email", key="email_to")
-    subject = st.text_input("Subject", value="Your processed PDF", key="email_subject")
-    body = st.text_area("Message body (optional)", key="email_body")
+    selected = st.multiselect("Select PDF(s) to send", options=pdf_names, default=pdf_names[:1], key="email_pdfs")
+    recipient = st.text_input("Your email address", key="email_to")
 
-    if st.button("Send Email", type="primary", key="email_send_btn"):
+    gdrive_available = _is_gdrive_configured()
+    include_drive = False
+    if gdrive_available:
+        include_drive = st.checkbox(
+            "Also upload to Google Drive and include link in email",
+            value=True,
+            key="email_include_drive",
+        )
+
+    if st.button("Send to my Email", type="primary", key="email_send_btn"):
         if not selected:
-            st.warning("Select at least one PDF to attach.")
+            st.warning("Select at least one PDF.")
             return
         if not recipient or "@" not in recipient:
-            st.warning("Enter a valid recipient email address.")
+            st.warning("Enter a valid email address.")
             return
 
+        # Upload to Drive first if requested
+        drive_links: Dict[str, str] = {}
+        if include_drive:
+            try:
+                with st.spinner("Uploading to Google Drive..."):
+                    drive_results = _upload_to_gdrive(pdf_map, selected)
+                for name, link, err in drive_results:
+                    if link:
+                        drive_links[name] = link
+                    if err:
+                        st.warning(f"Drive upload failed for **{name}**: {err}")
+            except Exception as e:
+                st.warning(f"Google Drive upload failed: {e}")
+
+        # Build email
         msg = MIMEMultipart()
         msg["From"] = smtp_from
         msg["To"] = recipient
-        msg["Subject"] = subject
-        if body:
-            msg.attach(MIMEText(body, "plain"))
+        msg["Subject"] = f"Your PDF{'s' if len(selected) > 1 else ''} from PDF Manager"
+
+        body_lines = ["Here are your processed PDF files.\n"]
+        if drive_links:
+            body_lines.append("Google Drive links:")
+            for name, link in drive_links.items():
+                body_lines.append(f"  - {name}: {link}")
+            body_lines.append("")
+        body_lines.append("Files are also attached to this email.")
+        msg.attach(MIMEText("\n".join(body_lines), "plain"))
 
         for name in selected:
             part = MIMEBase("application", "pdf")
@@ -3974,6 +4044,8 @@ def render_email_result() -> None:
                     server.login(smtp_user, smtp_password)
                     server.send_message(msg)
             st.success(f"Email sent to **{recipient}** with {len(selected)} attachment(s).")
+            if drive_links:
+                st.info(f"Google Drive links included for {len(drive_links)} file(s).")
         except Exception as e:
             st.error(f"Failed to send email: {e}")
 
@@ -3984,9 +4056,8 @@ def render_cloud_export() -> None:
     st.write("Upload processed PDFs to Google Drive via a service account.")
 
     try:
-        from googleapiclient.discovery import build as _gd_build
-        from googleapiclient.http import MediaIoBaseUpload as _MediaUpload
-        from google.oauth2.service_account import Credentials as _SACreds
+        from googleapiclient.discovery import build as _gd_build  # noqa: F401
+        from google.oauth2.service_account import Credentials as _SACreds  # noqa: F401
         _HAS_GDRIVE = True
     except ImportError:
         _HAS_GDRIVE = False
@@ -4000,7 +4071,6 @@ def render_cloud_export() -> None:
         return
 
     creds_path = os.environ.get("GOOGLE_DRIVE_CREDENTIALS_JSON", "")
-    default_folder = os.environ.get("GOOGLE_DRIVE_FOLDER_ID", "")
 
     if not creds_path or not os.path.isfile(creds_path):
         st.info(
@@ -4014,7 +4084,6 @@ def render_cloud_export() -> None:
     pdf_map, pdf_names = _get_pdfs()
 
     selected = st.multiselect("Select PDF(s) to upload", options=pdf_names, default=pdf_names[:1], key="gdrive_pdfs")
-    folder_id = st.text_input("Target folder ID (leave blank for root)", value=default_folder, key="gdrive_folder")
 
     if st.button("Upload to Google Drive", type="primary", key="gdrive_upload_btn"):
         if not selected:
@@ -4022,29 +4091,11 @@ def render_cloud_export() -> None:
             return
 
         try:
-            creds = _SACreds.from_service_account_file(
-                creds_path, scopes=["https://www.googleapis.com/auth/drive.file"]
-            )
-            service = _gd_build("drive", "v3", credentials=creds)
+            with st.spinner("Uploading to Google Drive..."):
+                results = _upload_to_gdrive(pdf_map, selected)
         except Exception as e:
             st.error(f"Failed to authenticate with Google Drive: {e}")
             return
-
-        results = []
-        with st.spinner("Uploading to Google Drive..."):
-            for name in selected:
-                file_metadata = {"name": name.replace(" ", "_")}
-                if folder_id.strip():
-                    file_metadata["parents"] = [folder_id.strip()]
-                media = _MediaUpload(io.BytesIO(pdf_map[name]), mimetype="application/pdf")
-                try:
-                    uploaded = service.files().create(
-                        body=file_metadata, media_body=media, fields="id,webViewLink"
-                    ).execute()
-                    link = uploaded.get("webViewLink", f"https://drive.google.com/file/d/{uploaded['id']}/view")
-                    results.append((name, link, None))
-                except Exception as e:
-                    results.append((name, None, str(e)))
 
         for name, link, err in results:
             if err:
