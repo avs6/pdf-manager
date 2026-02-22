@@ -2951,3 +2951,156 @@ def replace_page(
             writer.add_page(reader.pages[i - 1])
 
     return _writer_to_bytes(writer)
+
+
+# ── Stamp & Measure annotations ─────────────────────────────────────────────
+
+_STAMP_STYLES = {
+    "APPROVED":     (0.0, 0.5, 0.0),   # green
+    "DRAFT":        (0.9, 0.6, 0.0),   # orange
+    "CONFIDENTIAL": (0.8, 0.0, 0.0),   # red
+    "REVIEWED":     (0.0, 0.3, 0.8),   # blue
+    "FINAL":        (0.5, 0.0, 0.7),   # purple
+    "VOID":         (0.7, 0.0, 0.0),   # dark red
+}
+
+
+def add_stamp_annotation(
+    pdf_bytes: bytes,
+    stamp_text: str,
+    page_nums: Optional[List[int]] = None,
+    x: float = 50.0,
+    y: float = 50.0,
+    font_size: int = 36,
+    color: Optional[Tuple[float, float, float]] = None,
+    opacity: float = 0.7,
+    password: Optional[str] = None,
+) -> bytes:
+    """Draw a bordered stamp (e.g. APPROVED) on specified pages."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    n = len(doc)
+    targets = set(range(1, n + 1)) if page_nums is None else set(page_nums)
+    for p in targets:
+        if p < 1 or p > n:
+            doc.close()
+            raise PDFOpError(f"Page {p} out of range (1..{n})")
+
+    stamp_color = color or _STAMP_STYLES.get(stamp_text.upper(), (0.0, 0.0, 0.0))
+
+    for i in range(n):
+        if (i + 1) not in targets:
+            continue
+        page = doc[i]
+        pw, ph = page.rect.width, page.rect.height
+        x_pt = pw * x / 100.0
+        y_pt = ph * y / 100.0
+
+        shape = page.new_shape()
+        # Measure text to draw border
+        text_len = fitz.get_text_length(stamp_text, fontsize=font_size)
+        pad = font_size * 0.4
+        rect = fitz.Rect(x_pt - pad, y_pt - font_size - pad,
+                         x_pt + text_len + pad, y_pt + pad)
+        shape.draw_rect(rect)
+        shape.finish(color=stamp_color, width=2.5)
+        shape.insert_text((x_pt, y_pt), stamp_text, fontsize=font_size, color=stamp_color)
+        shape.commit(opacity=max(0.0, min(1.0, opacity)))
+
+    out = doc.tobytes()
+    doc.close()
+    return out
+
+
+def add_measurement(
+    pdf_bytes: bytes,
+    page_num: int,
+    points: List[Tuple[float, float]],
+    scale_factor: float = 1.0,
+    unit: str = "in",
+    password: Optional[str] = None,
+) -> bytes:
+    """Draw measurement lines + labels on a PDF page.
+
+    *points* are in PDF-point coordinates. For 2 points -> distance,
+    3+ points -> perimeter (and area if polygon is closed).
+    *scale_factor*: how many real-world *unit*s correspond to 1 inch on the page.
+    """
+    if len(points) < 2:
+        raise PDFOpError("Need at least 2 points for a measurement.")
+
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.is_encrypted:
+        if not password:
+            doc.close()
+            raise PDFOpError("PDF is encrypted. Provide a password.")
+        if not doc.authenticate(password):
+            doc.close()
+            raise PDFOpError("Incorrect password for encrypted PDF.")
+
+    idx = page_num - 1
+    if idx < 0 or idx >= len(doc):
+        doc.close()
+        raise PDFOpError(f"Page {page_num} out of range (1..{len(doc)})")
+
+    page = doc[idx]
+    shape = page.new_shape()
+    import math
+
+    pts_per_unit = 72.0 / scale_factor  # PDF points per real-world unit
+
+    total_dist = 0.0
+    for i in range(len(points) - 1):
+        p1 = fitz.Point(points[i])
+        p2 = fitz.Point(points[i + 1])
+        shape.draw_line(p1, p2)
+        seg_len = math.hypot(p2.x - p1.x, p2.y - p1.y)
+        total_dist += seg_len
+
+        # Label each segment at midpoint
+        mid = fitz.Point((p1.x + p2.x) / 2, (p1.y + p2.y) / 2)
+        real_len = seg_len / pts_per_unit
+        shape.insert_text((mid.x + 4, mid.y - 4), f"{real_len:.2f} {unit}", fontsize=9, color=(0.8, 0.0, 0.0))
+
+    # Draw arrowheads at endpoints
+    for i in range(len(points) - 1):
+        p1 = fitz.Point(points[i])
+        p2 = fitz.Point(points[i + 1])
+        angle = math.atan2(p2.y - p1.y, p2.x - p1.x)
+        arrow_len = 8
+        for sign in (1, -1):
+            ax = p2.x - arrow_len * math.cos(angle + sign * 0.4)
+            ay = p2.y - arrow_len * math.sin(angle + sign * 0.4)
+            shape.draw_line(p2, fitz.Point(ax, ay))
+
+    shape.finish(color=(0.8, 0.0, 0.0), width=1.2, dashes="[4 2]")
+
+    # Summary label near first point
+    total_real = total_dist / pts_per_unit
+    summary = f"Total: {total_real:.2f} {unit}"
+
+    # Area for closed polygons (3+ points)
+    if len(points) >= 3:
+        # Shoelace formula
+        area_pts = 0.0
+        for i in range(len(points)):
+            x1, y1 = points[i]
+            x2, y2 = points[(i + 1) % len(points)]
+            area_pts += x1 * y2 - x2 * y1
+        area_pts = abs(area_pts) / 2.0
+        area_real = area_pts / (pts_per_unit ** 2)
+        summary += f"  |  Area: {area_real:.2f} {unit}\u00b2"
+
+    shape.insert_text((points[0][0], points[0][1] - 10), summary, fontsize=10, color=(0.8, 0.0, 0.0))
+    shape.commit()
+
+    out = doc.tobytes()
+    doc.close()
+    return out

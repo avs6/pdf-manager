@@ -86,6 +86,8 @@ except ImportError:
 
 from pdf_ops import (
     PDFOpError,
+    add_measurement,
+    add_stamp_annotation,
     add_sticky_note,
     apply_canvas_annotations,
     apply_text_markup,
@@ -338,8 +340,8 @@ def render_annotate() -> None:
         st.error(str(e))
         return
 
-    tab_draw, tab_markup, tab_edit, tab_notes, tab_export = st.tabs(
-        ["Draw & Shapes", "Text Markup", "Edit Text", "Sticky Notes", "Export"]
+    tab_draw, tab_markup, tab_edit, tab_notes, tab_stamps, tab_measure, tab_export = st.tabs(
+        ["Draw & Shapes", "Text Markup", "Edit Text", "Sticky Notes", "Stamps", "Measure", "Export"]
     )
 
     # ── Tab 1: Draw & Shapes ──────────────────────────────────────────────
@@ -354,11 +356,19 @@ def render_annotate() -> None:
     with tab_edit:
         _render_edit_text_tab(name, data, pw, n_pages)
 
-    # ── Tab 4: Sticky Notes ───────────────────────────────────────────────
+    # ── Tab 4: Sticky Notes + Comment Threads ─────────────────────────────
     with tab_notes:
         _render_notes_tab(name, data, pw, n_pages)
 
-    # ── Tab 5: Export ─────────────────────────────────────────────────────
+    # ── Tab 5: Stamps ─────────────────────────────────────────────────────
+    with tab_stamps:
+        _render_stamps_tab(name, data, pw, n_pages)
+
+    # ── Tab 6: Measure ────────────────────────────────────────────────────
+    with tab_measure:
+        _render_measure_tab(name, data, pw, n_pages)
+
+    # ── Tab 7: Export ─────────────────────────────────────────────────────
     with tab_export:
         _render_export_tab(name, data, pw, n_pages)
 
@@ -582,6 +592,243 @@ def _render_notes_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> N
             key="note_download",
         )
         _record_history("Sticky note", name, result_bytes)
+
+    # ── Comment Threads ──────────────────────────────────────────────────
+    st.markdown("---")
+    st.subheader("Comment Threads")
+    st.caption("Add notes with reply chains. Export burns all threads as sticky notes into the PDF.")
+
+    thread_key = f"comments_{name}_{page_num}"
+    if thread_key not in st.session_state:
+        st.session_state[thread_key] = []
+
+    threads: list = st.session_state[thread_key]
+
+    # Add new thread
+    new_comment = st.text_input("New comment", key=f"new_thread_{name}_{page_num}")
+    if st.button("Add Comment", key=f"add_thread_{name}_{page_num}"):
+        if new_comment.strip():
+            threads.append({
+                "text": new_comment.strip(),
+                "x_pct": x_pct,
+                "y_pct": y_pct,
+                "replies": [],
+            })
+            st.session_state[thread_key] = threads
+            st.rerun()
+
+    # Display existing threads with reply capability
+    for t_idx, thread in enumerate(threads):
+        with st.expander(f"Comment {t_idx + 1}: {thread['text'][:50]}{'...' if len(thread['text']) > 50 else ''}", expanded=False):
+            st.write(thread["text"])
+            for r_idx, reply in enumerate(thread["replies"]):
+                st.markdown(f"&nbsp;&nbsp;&nbsp;&nbsp;**Reply {r_idx + 1}:** {reply}")
+            reply_text = st.text_input("Reply", key=f"reply_{name}_{page_num}_{t_idx}")
+            if st.button("Add Reply", key=f"add_reply_{name}_{page_num}_{t_idx}"):
+                if reply_text.strip():
+                    thread["replies"].append(reply_text.strip())
+                    st.session_state[thread_key] = threads
+                    st.rerun()
+
+    # Export threads as sticky notes
+    if threads:
+        if st.button("Export All Threads to PDF", key=f"export_threads_{name}_{page_num}"):
+            try:
+                current = data
+                _, w_pts, h_pts = render_page_image(data, page_num, dpi=72, password=pw)
+                for thread in threads:
+                    combined = thread["text"]
+                    for r_idx, reply in enumerate(thread["replies"]):
+                        combined += f"\n  Reply {r_idx + 1}: {reply}"
+                    tx = w_pts * thread["x_pct"] / 100.0
+                    ty = h_pts * thread["y_pct"] / 100.0
+                    current = add_sticky_note(current, page_num, tx, ty, combined, password=pw)
+                st.success(f"Exported {len(threads)} comment thread(s) as sticky notes.")
+                st.download_button(
+                    "Download PDF with threads",
+                    current,
+                    file_name=f"threads_{name}",
+                    mime="application/pdf",
+                    key=f"threads_download_{name}_{page_num}",
+                )
+                _record_history("Comment threads", name, current)
+            except PDFOpError as e:
+                st.error(str(e))
+
+
+def _render_stamps_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> None:
+    st.subheader("Stamp Library")
+    stamp_options = ["APPROVED", "DRAFT", "CONFIDENTIAL", "REVIEWED", "FINAL", "VOID"]
+    stamp_colors_display = {
+        "APPROVED": "Green", "DRAFT": "Orange", "CONFIDENTIAL": "Red",
+        "REVIEWED": "Blue", "FINAL": "Purple", "VOID": "Dark Red",
+    }
+
+    stamp_text = st.selectbox(
+        "Stamp type",
+        stamp_options,
+        format_func=lambda s: f"{s} ({stamp_colors_display[s]})",
+        key="stamp_type",
+    )
+
+    col1, col2 = st.columns(2)
+    with col1:
+        scope = st.radio("Apply to", ["All pages", "Specific pages"], key="stamp_scope")
+    with col2:
+        if scope == "Specific pages":
+            stamp_pages_str = st.text_input("Pages (e.g. 1,3-5)", key="stamp_pages_input")
+        else:
+            stamp_pages_str = ""
+
+    col3, col4 = st.columns(2)
+    with col3:
+        x_pct = st.slider("X position (%)", 0, 100, 50, key="stamp_x")
+        y_pct = st.slider("Y position (%)", 0, 100, 30, key="stamp_y")
+    with col4:
+        font_size = st.slider("Font size", 12, 72, 36, key="stamp_font_size")
+        opacity = st.slider("Opacity", 0.1, 1.0, 0.7, step=0.1, key="stamp_opacity")
+
+    if st.button("Apply Stamp", key="stamp_apply", type="primary"):
+        page_nums = None
+        if scope == "Specific pages" and stamp_pages_str.strip():
+            page_nums = []
+            for part in stamp_pages_str.split(","):
+                part = part.strip()
+                if "-" in part:
+                    lo, hi = part.split("-", 1)
+                    page_nums.extend(range(int(lo), int(hi) + 1))
+                else:
+                    page_nums.append(int(part))
+
+        try:
+            result_bytes = add_stamp_annotation(
+                data, stamp_text, page_nums=page_nums,
+                x=x_pct, y=y_pct, font_size=font_size,
+                opacity=opacity, password=pw,
+            )
+        except PDFOpError as e:
+            st.error(str(e))
+            return
+
+        st.success(f"Applied '{stamp_text}' stamp.")
+        st.download_button(
+            "Download stamped PDF",
+            result_bytes,
+            file_name=f"stamped_{name}",
+            mime="application/pdf",
+            key="stamp_download",
+        )
+        _record_history("Stamp", name, result_bytes)
+
+
+def _render_measure_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> None:
+    st.subheader("Measure Tool")
+    st.caption("Draw lines on the canvas to measure distances. Results are calculated and can be burned into the PDF.")
+
+    try:
+        import streamlit_drawable_canvas
+        st_canvas = streamlit_drawable_canvas.st_canvas
+    except ImportError:
+        st.error("Install `streamlit-drawable-canvas` to use the measure tool:\n\n`pip install streamlit-drawable-canvas>=0.9.3`")
+        return
+
+    page_num = st.number_input("Page", 1, n_pages, 1, key="measure_page")
+    try:
+        png_bytes, w_pts, h_pts = render_page_image(data, page_num, dpi=150, password=pw)
+    except PDFOpError as e:
+        st.error(str(e))
+        return
+
+    from PIL import Image
+    bg_img = Image.open(io.BytesIO(png_bytes))
+    img_w, img_h = bg_img.size
+
+    canvas_w = 700
+    scale = canvas_w / img_w
+    canvas_h = int(img_h * scale)
+
+    col1, col2 = st.columns([3, 1])
+    with col2:
+        scale_factor = st.number_input("Scale: 1 inch on page =", min_value=0.01, value=1.0, step=0.1, key="measure_scale")
+        unit = st.selectbox("Unit", ["in", "cm", "mm", "ft", "m"], key="measure_unit")
+
+    with col1:
+        canvas_result = st_canvas(
+            fill_color="rgba(0,0,0,0)",
+            stroke_width=2,
+            stroke_color="#CC0000",
+            background_image=bg_img,
+            height=canvas_h,
+            width=canvas_w,
+            drawing_mode="line",
+            key=f"measure_canvas_{name}_{page_num}",
+        )
+
+    # Extract line endpoints and calculate distances
+    import math
+    measurements = []
+    if canvas_result and canvas_result.json_data:
+        objects = canvas_result.json_data.get("objects", [])
+        # Scale factors from canvas pixels to PDF points
+        sx = w_pts / canvas_w
+        sy = h_pts / canvas_h
+
+        for obj in objects:
+            if obj.get("type") == "line":
+                x1_c = obj.get("left", 0) + obj.get("x1", 0)
+                y1_c = obj.get("top", 0) + obj.get("y1", 0)
+                x2_c = obj.get("left", 0) + obj.get("x2", 0)
+                y2_c = obj.get("top", 0) + obj.get("y2", 0)
+
+                # Convert to PDF points
+                x1_pt, y1_pt = x1_c * sx, y1_c * sy
+                x2_pt, y2_pt = x2_c * sx, y2_c * sy
+
+                pts_per_unit = 72.0 / scale_factor
+                dist_pts = math.hypot(x2_pt - x1_pt, y2_pt - y1_pt)
+                dist_real = dist_pts / pts_per_unit
+
+                measurements.append({
+                    "p1": (x1_pt, y1_pt),
+                    "p2": (x2_pt, y2_pt),
+                    "distance": dist_real,
+                })
+
+    if measurements:
+        st.markdown("### Measurements")
+        for i, m in enumerate(measurements, 1):
+            st.write(f"**Line {i}:** {m['distance']:.2f} {unit}")
+        total = sum(m["distance"] for m in measurements)
+        st.write(f"**Total:** {total:.2f} {unit}")
+
+        if st.button("Burn Measurements into PDF", key="measure_burn", type="primary"):
+            try:
+                all_points = []
+                for m in measurements:
+                    all_points.append(m["p1"])
+                    all_points.append(m["p2"])
+                # Burn each line separately
+                current = data
+                for m in measurements:
+                    current = add_measurement(
+                        current, page_num,
+                        [m["p1"], m["p2"]],
+                        scale_factor=scale_factor,
+                        unit=unit, password=pw,
+                    )
+                st.success("Measurements burned into PDF.")
+                st.download_button(
+                    "Download measured PDF",
+                    current,
+                    file_name=f"measured_{name}",
+                    mime="application/pdf",
+                    key="measure_download",
+                )
+                _record_history("Measure", name, current)
+            except PDFOpError as e:
+                st.error(str(e))
+    else:
+        st.info("Draw lines on the canvas above to measure distances.")
 
 
 def _render_export_tab(name: str, data: bytes, pw: str | None, n_pages: int) -> None:

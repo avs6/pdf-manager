@@ -135,10 +135,10 @@ Here are high-value additions (grouped by "users actually want this"):
 
 ### Markup & review
 
-- [ ] Comment threads (reply chains on annotations)
-- [ ] Strikethrough / underline text markup annotations
-- [ ] Stamp library (Approved, Draft, Confidential, Reviewed — predefined stamps)
-- [ ] Measure tool (distances, perimeters, areas on technical drawings)
+- [x] Comment threads (reply chains on annotations)
+- [x] Strikethrough / underline text markup annotations
+- [x] Stamp library (Approved, Draft, Confidential, Reviewed — predefined stamps)
+- [x] Measure tool (distances, perimeters, areas on technical drawings)
 - [ ] Audio / video attachment (embed rich media into PDF pages)
 
 ### Advanced forms
