@@ -1,4 +1,4 @@
-## PDF Manager Roadmap
+## GhostPDF Roadmap
 Here are high-value additions (grouped by "users actually want this"):
 
 ### Editing & layout

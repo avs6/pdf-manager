@@ -1,9 +1,11 @@
-# PDF Manager
+# GhostPDF
 
-A **local-first, privacy-friendly PDF management tool** built with **Python + Streamlit**.
-It runs in your browser but processes files **entirely on your machine or container**.
+**Your PDFs. Nobody's business.**
 
-No cloud uploads. No tracking. No vendor lock-in.
+A **privacy-first, anonymous PDF tool** built with **Python + Streamlit**.
+All processing happens **entirely on your machine or container** — nothing leaves your browser.
+
+No cloud uploads. No tracking. No data collection. No vendor lock-in.
 
 ---
 
@@ -144,10 +146,14 @@ GOOGLE_DRIVE_FOLDER_ID=
 
 ## Privacy & Security
 
-- Files are processed in-memory
-- No external APIs (unless you configure email/cloud export)
-- No telemetry (Streamlit usage stats disabled)
-- Safe for confidential documents
+GhostPDF is built for people who take privacy seriously:
+
+- **Zero server uploads** — all files stay on your machine
+- **No accounts required** — use every core tool anonymously
+- **No telemetry** — Streamlit usage stats disabled
+- **No external APIs** — unless you explicitly configure email/cloud export
+- **Memory-only processing** — files are never written to disk
+- **Safe for confidential documents** — legal, medical, financial, personal
 
 ## Project Structure
 

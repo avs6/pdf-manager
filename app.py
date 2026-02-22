@@ -127,7 +127,7 @@ def _end_shell() -> None:
         unsafe_allow_html=True,
     )
 
-st.set_page_config(page_title="PDF Manager", layout="wide", page_icon="\U0001f4c4", initial_sidebar_state="expanded")
+st.set_page_config(page_title="GhostPDF", layout="wide", page_icon="\U0001f47b", initial_sidebar_state="expanded")
 st.markdown("""
 <style>
 
@@ -481,8 +481,8 @@ with st.sidebar:
     # Branding
     st.markdown(f"""
     <div class="brand-header">
-        <h1>PDF Manager <span class="ver">v{_VERSION}</span></h1>
-        <div class="tagline">Local-first PDF toolkit</div>
+        <h1>GhostPDF <span class="ver">v{_VERSION}</span></h1>
+        <div class="tagline">Your PDFs. Nobody's business.</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -531,8 +531,8 @@ active_tool = st.session_state["active_tool"]
 def render_home() -> None:
     st.markdown(f"""
     <div class="brand-header">
-        <h1>PDF Manager <span class="ver">v{_VERSION}</span></h1>
-        <div class="tagline">Local-first PDF toolkit &mdash; no uploads, no tracking, no compromises</div>
+        <h1>GhostPDF <span class="ver">v{_VERSION}</span></h1>
+        <div class="tagline">Anonymous PDF tools &mdash; no uploads, no tracking, no compromises</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -4018,7 +4018,7 @@ def render_email_result() -> None:
         msg = MIMEMultipart()
         msg["From"] = smtp_from
         msg["To"] = recipient
-        msg["Subject"] = f"Your PDF{'s' if len(selected) > 1 else ''} from PDF Manager"
+        msg["Subject"] = f"Your PDF{'s' if len(selected) > 1 else ''} from GhostPDF"
 
         body_lines = ["Here are your processed PDF files.\n"]
         if drive_links:

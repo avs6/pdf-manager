@@ -1,4 +1,4 @@
-"""PDF Viewer and Annotation tools for PDF Manager."""
+"""PDF Viewer and Annotation tools for GhostPDF."""
 from __future__ import annotations
 
 import base64

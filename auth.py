@@ -1,4 +1,4 @@
-"""Authentication module for PDF Manager.
+"""Authentication module for GhostPDF.
 
 Supports Firebase Auth (Google, Facebook, Apple, Email/Password) via FirebaseUI
 and an admin bypass via .env credentials.
@@ -251,7 +251,7 @@ def render_login_page() -> None:
         st.markdown(
             """
             <div style="text-align:center; margin-top: 2rem; margin-bottom: 1rem;">
-                <h1 style="margin-bottom:0.25rem;">PDF Manager</h1>
+                <h1 style="margin-bottom:0.25rem;">GhostPDF</h1>
                 <p style="opacity:0.7; font-size:1.1rem;">Sign in to continue</p>
             </div>
             """,

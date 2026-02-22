@@ -1,4 +1,4 @@
-"""Ad integration module for PDF Manager.
+"""Ad integration module for GhostPDF.
 
 Supports Google AdSense with a dev-mode placeholder fallback.
 Ads are only shown to unauthenticated (free-tier) users.
