@@ -9,6 +9,8 @@ from typing import Dict, List, Tuple
 import streamlit as st
 import streamlit.components.v1 as components
 
+from analytics import record_event
+
 # Monkey-patch streamlit-drawable-canvas to fix background_image on newer Streamlit.
 # The library calls the removed st_image.image_to_url. We replace st_canvas with a
 # version that registers images via Streamlit's runtime MediaFileManager, returning
@@ -127,6 +129,10 @@ def _record_history(operation_type: str, input_filename: str, output_bytes: byte
     if len(hist) > 10:
         hist = hist[-10:]
     st.session_state["op_history"] = hist
+    try:
+        record_event(operation_type, input_filename, len(output_bytes))
+    except Exception:
+        pass
 
 
 # ── PDF Viewer ────────────────────────────────────────────────────────────────

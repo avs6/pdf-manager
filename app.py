@@ -20,6 +20,8 @@ try:
 except ImportError:
     _HAS_SORTABLES = False
 
+from analytics import record_event, render_admin_analytics
+
 from pdf_ops import (
     PDFOpError,
     add_header_footer,
@@ -381,6 +383,10 @@ def _record_history(operation_type: str, input_filename: str, output_bytes: byte
     hist.append(entry)
     if len(hist) > 10:
         st.session_state["op_history"] = hist[-10:]
+    try:
+        record_event(operation_type, input_filename, len(output_bytes))
+    except Exception:
+        pass
 
 
 def _execute_pipeline(pdf_bytes: bytes, steps: list, progress_bar) -> bytes:
@@ -516,6 +522,14 @@ with st.sidebar:
     else:
         if st.button("🔑 Sign in", key="nav_signin", use_container_width=True):
             set_tool("login")
+            st.rerun()
+
+    # Admin analytics (hidden from non-admins)
+    if st.session_state.get("auth_mode") == "admin":
+        st.markdown("---")
+        btn_type_ana = "primary" if active == "admin_analytics" else "secondary"
+        if st.button("Admin Analytics", type=btn_type_ana, key="nav_admin_analytics", use_container_width=True):
+            set_tool("admin_analytics")
             st.rerun()
 
     # Sidebar ad (free users only)
@@ -4171,6 +4185,7 @@ _TOOL_RENDERERS["dupepages"] = render_duplicate_pages
 _TOOL_RENDERERS["replacepage"] = render_replace_page
 _TOOL_RENDERERS["email"] = render_email_result
 _TOOL_RENDERERS["cloudexport"] = render_cloud_export
+_TOOL_RENDERERS["admin_analytics"] = render_admin_analytics
 
 from auth import render_inline_login_prompt
 from ads import render_tool_top
