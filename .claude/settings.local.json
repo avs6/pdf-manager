@@ -6,7 +6,8 @@
       "Bash(.venv/Scripts/python:*)",
       "Bash(git commit:*)",
       "Bash(ls:*)",
-      "Bash(grep:*)"
+      "Bash(grep:*)",
+      "Bash(pip install:*)"
     ]
   }
 }

@@ -3007,12 +3007,16 @@ def add_stamp_annotation(
         # Measure text to draw border
         text_len = fitz.get_text_length(stamp_text, fontsize=font_size)
         pad = font_size * 0.4
+        opacity_val = max(0.0, min(1.0, opacity))
         rect = fitz.Rect(x_pt - pad, y_pt - font_size - pad,
                          x_pt + text_len + pad, y_pt + pad)
         shape.draw_rect(rect)
-        shape.finish(color=stamp_color, width=2.5)
-        shape.insert_text((x_pt, y_pt), stamp_text, fontsize=font_size, color=stamp_color)
-        shape.commit(opacity=max(0.0, min(1.0, opacity)))
+        shape.finish(color=stamp_color, width=2.5,
+                     stroke_opacity=opacity_val, fill_opacity=opacity_val)
+        shape.insert_text((x_pt, y_pt), stamp_text, fontsize=font_size,
+                          color=stamp_color, stroke_opacity=opacity_val,
+                          fill_opacity=opacity_val)
+        shape.commit()
 
     out = doc.tobytes()
     doc.close()
