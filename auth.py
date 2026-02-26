@@ -278,6 +278,7 @@ def render_login_page() -> None:
                 submitted = st.form_submit_button("Log in", use_container_width=True)
                 if submitted:
                     if try_admin_login(username, password):
+                        st.session_state["active_tool"] = "home"
                         st.rerun()
                     else:
                         st.error("Invalid credentials.")
@@ -349,6 +350,7 @@ def render_inline_login_prompt(tool_key: str = "", tool_label: str = "") -> None
                 submitted = st.form_submit_button("Log in", use_container_width=True)
                 if submitted:
                     if try_admin_login(username, password):
+                        st.session_state["active_tool"] = "home"
                         st.rerun()
                     else:
                         st.error("Invalid credentials.")

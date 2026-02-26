@@ -100,7 +100,7 @@ def _render_adsense(
       <script>(adsbygoogle = window.adsbygoogle || []).push({{}});</script>
     </div>
     """
-    components.html(html, height=container_height, key=key)
+    components.html(html, height=container_height)
 
 
 # ---------------------------------------------------------------------------
@@ -137,7 +137,7 @@ def _render_placeholder(
         </div>
     </div>
     """
-    components.html(html, height=height + 24, key=key)
+    components.html(html, height=height + 24)
 
 
 # ---------------------------------------------------------------------------
