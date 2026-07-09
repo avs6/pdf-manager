@@ -1,9 +1,10 @@
-"""Hidden admin analytics – tracks PDF operations and exposes an admin dashboard."""
+"""Optional local analytics for self-hosted deployments."""
 from __future__ import annotations
 
 import csv
 import datetime
 import io
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -11,9 +12,14 @@ from pathlib import Path
 import requests
 import streamlit as st
 
-# ── Database ──────────────────────────────────────────────────────────────────
 _DB_PATH = Path(__file__).parent / "ghostpdf_analytics.db"
 _local = threading.local()
+_ENABLED_VALUES = {"1", "true", "yes", "on"}
+_geo_cache: dict[str, dict] = {}
+
+
+def analytics_enabled() -> bool:
+    return os.getenv("GHOSTPDF_ENABLE_ANALYTICS", "").strip().lower() in _ENABLED_VALUES
 
 
 def _get_conn() -> sqlite3.Connection:
@@ -22,16 +28,16 @@ def _get_conn() -> sqlite3.Connection:
         conn = sqlite3.connect(str(_DB_PATH), check_same_thread=False)
         conn.execute(
             """CREATE TABLE IF NOT EXISTS events (
-                   id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                   timestamp     TEXT    NOT NULL,
-                   operation     TEXT    NOT NULL,
-                   filename      TEXT,
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   timestamp TEXT NOT NULL,
+                   operation TEXT NOT NULL,
+                   filename TEXT,
                    file_size_bytes INTEGER,
-                   email         TEXT,
-                   ip_address    TEXT,
-                   city          TEXT,
-                   region        TEXT,
-                   country       TEXT
+                   email TEXT,
+                   ip_address TEXT,
+                   city TEXT,
+                   region TEXT,
+                   country TEXT
                )"""
         )
         conn.commit()
@@ -39,13 +45,10 @@ def _get_conn() -> sqlite3.Connection:
     return conn
 
 
-# ── IP / Geo helpers ─────────────────────────────────────────────────────────
-_geo_cache: dict[str, dict] = {}
-
-
 def _get_client_ip() -> str:
     try:
         from streamlit.runtime.scriptrunner import get_script_run_ctx
+
         ctx = get_script_run_ctx()
         if ctx is not None:
             session_client = getattr(ctx, "session_client", None)
@@ -63,6 +66,8 @@ def _get_client_ip() -> str:
 
 
 def _get_geo(ip: str) -> dict:
+    if not analytics_enabled():
+        return {"city": "Disabled", "regionName": "Disabled", "country": "Disabled"}
     if ip in _geo_cache:
         return _geo_cache[ip]
     fallback = {"city": "Unknown", "regionName": "Unknown", "country": "Unknown"}
@@ -87,8 +92,9 @@ def _get_geo(ip: str) -> dict:
     return fallback
 
 
-# ── Public tracking API ──────────────────────────────────────────────────────
 def record_event(operation: str, filename: str, file_size: int, email: str | None = None) -> None:
+    if not analytics_enabled():
+        return
     if email is None:
         email = st.session_state.get("user_email", "anonymous")
     ip = _get_client_ip()
@@ -112,13 +118,20 @@ def record_event(operation: str, filename: str, file_size: int, email: str | Non
     conn.commit()
 
 
-# ── Admin dashboard ──────────────────────────────────────────────────────────
 def render_admin_analytics() -> None:
     st.header("Admin Analytics")
-    conn = _get_conn()
+    if not analytics_enabled():
+        st.info(
+            "Analytics are disabled. Set `GHOSTPDF_ENABLE_ANALYTICS=1` to store local usage events "
+            "and enable this dashboard."
+        )
+        return
 
-    # Summary metrics
-    cur = conn.execute("SELECT COUNT(*), COUNT(DISTINCT ip_address), COUNT(DISTINCT email), COALESCE(SUM(file_size_bytes),0) FROM events")
+    conn = _get_conn()
+    cur = conn.execute(
+        "SELECT COUNT(*), COUNT(DISTINCT ip_address), COUNT(DISTINCT email), "
+        "COALESCE(SUM(file_size_bytes), 0) FROM events"
+    )
     total_events, unique_ips, unique_emails, total_bytes = cur.fetchone()
 
     c1, c2, c3, c4 = st.columns(4)
@@ -129,7 +142,6 @@ def render_admin_analytics() -> None:
 
     st.markdown("---")
 
-    # Filters
     f1, f2, f3 = st.columns(3)
     with f1:
         ops = [r[0] for r in conn.execute("SELECT DISTINCT operation FROM events ORDER BY operation").fetchall()]
@@ -140,7 +152,6 @@ def render_admin_analytics() -> None:
     with f3:
         date_range = st.date_input("Date range", value=[], key="ana_dates")
 
-    # Build query
     where_clauses: list[str] = []
     params: list = []
     if sel_op != "All":
@@ -155,7 +166,8 @@ def render_admin_analytics() -> None:
 
     where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
     rows = conn.execute(
-        f"SELECT id, timestamp, operation, filename, file_size_bytes, email, ip_address, city, region, country FROM events{where_sql} ORDER BY id DESC",
+        f"SELECT id, timestamp, operation, filename, file_size_bytes, email, ip_address, city, region, country "
+        f"FROM events{where_sql} ORDER BY id DESC",
         params,
     ).fetchall()
 
@@ -165,10 +177,10 @@ def render_admin_analytics() -> None:
     else:
         st.info("No events match the current filters.")
 
-    # CSV export
     st.markdown("---")
     all_rows = conn.execute(
-        "SELECT id, timestamp, operation, filename, file_size_bytes, email, ip_address, city, region, country FROM events ORDER BY id DESC"
+        "SELECT id, timestamp, operation, filename, file_size_bytes, email, ip_address, city, region, country "
+        "FROM events ORDER BY id DESC"
     ).fetchall()
     if all_rows:
         buf = io.StringIO()
@@ -177,7 +189,6 @@ def render_admin_analytics() -> None:
         writer.writerows(all_rows)
         st.download_button("Download Full CSV", buf.getvalue(), file_name="ghostpdf_analytics.csv", mime="text/csv")
 
-    # Clear data
     st.markdown("---")
     if st.button("Clear All Data", type="secondary", key="ana_clear"):
         st.session_state["ana_confirm_clear"] = True

@@ -97,16 +97,18 @@ def _read_text(path: Path) -> str:
         return ""
 
 def _inject_assets() -> None:
-    # Load external CSS/JS if present
+    # Load theme assets from the bundled assets directory when present.
     try:
-        with open("styles.css", "r", encoding="utf-8") as f:
-            st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+        css = _read_text(_ASSETS_DIR / "styles.css")
+        if css:
+            st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
     except Exception:
         pass
 
     try:
-        with open("script.js", "r", encoding="utf-8") as f:
-            st.markdown(f"<script>{f.read()}</script>", unsafe_allow_html=True)
+        js = _read_text(_ASSETS_DIR / "script.js")
+        if js:
+            st.markdown(f"<script>{js}</script>", unsafe_allow_html=True)
     except Exception:
         pass
 
@@ -546,7 +548,7 @@ def render_home() -> None:
     st.markdown(f"""
     <div class="brand-header">
         <h1>GhostPDF <span class="ver">v{_VERSION}</span></h1>
-        <div class="tagline">Anonymous PDF tools &mdash; no uploads, no tracking, no compromises</div>
+        <div class="tagline">Local-first PDF workspace for editing, conversion, OCR, review, and export</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -637,7 +639,7 @@ def render_home() -> None:
         <div class="empty-state">
         <div class="empty-title">Drop files to start</div>
         <div class="empty-sub">
-            Upload <b>PDF</b>, <b>DOCX</b>, or <b>PPTX</b>. Files stay local — no tracking, no uploads.
+            Upload <b>PDF</b>, <b>DOCX</b>, or <b>PPTX</b>. Files stay in your running workspace until you download or export them.
         </div>
         <div class="empty-hint">Tip: Use the sidebar to pick a tool after upload.</div>
         </div>

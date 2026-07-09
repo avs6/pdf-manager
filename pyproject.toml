@@ -1,9 +1,16 @@
 [project]
 name = "pdf-manager"
-version = "0.1.0"
+version = "0.6.0"
 description = "Local-first Streamlit PDF toolkit — merge, split, OCR, forms, watermark, encrypt & more"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.12"
+license = { text = "Apache-2.0" }
+classifiers = [
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
 dependencies = [
     "dotenv>=0.9.9",
     "pillow>=10.0.0",

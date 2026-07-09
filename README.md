@@ -1,186 +1,177 @@
 # GhostPDF
 
-**Your PDFs. Nobody's business.**
+![GhostPDF hero](assets/readme/hero-banner.png)
 
-A **privacy-first, anonymous PDF tool** built with **Python + Streamlit**.
-All processing happens **entirely on your machine or container** — nothing leaves your browser.
+GhostPDF is a local-first PDF workstation built with Python and Streamlit. It packages page editing, OCR, redaction, review tooling, forms, conversion, and lightweight automation into a single self-hostable app.
 
-No cloud uploads. No tracking. No data collection. No vendor lock-in.
+The repo name is `pdf-manager`; the product surfaced in the UI is `GhostPDF`.
 
----
+## Why this project
 
-## Features
+Most PDF tools are either:
 
-### Combine & Split
-- Merge multiple PDFs (order-aware, drag-to-reorder)
-- Interleave two PDFs (A1, B1, A2, B2…)
-- Split per-page, by custom ranges, or by bookmarks
-- Extract specific pages
+- thin single-purpose utilities
+- cloud products that require uploads
+- desktop apps that are hard to customize or self-host
 
-### Page Tools
-- Edit pages (rotate, delete, reorder with drag-and-drop)
-- Crop / trim margins (per page or all pages)
-- Resize to paper sizes (A4, Letter) with fit/scale options
-- N-up layout (2-up, 4-up) and booklet imposition
-- Insert pages from another PDF or blank pages
-- Duplicate pages N times for print multiples
-- Replace a page with one from another PDF or an image
-- Add page numbers, headers, and footers
-- Page size mix report with normalization
-- Split by orientation (landscape vs portrait)
-- Per-page quick actions from thumbnail grid
+GhostPDF takes a different approach: one app, many document workflows, and a codebase you can run locally, containerize, and extend.
 
-### Convert
-- PDF to images (PNG/JPG) with DPI control + ZIP download
-- Images to PDF (multi-image upload, ordering, page size)
-- PDF to DOCX / PPTX and back
-- DOCX to PDF / PPTX to PDF
-- URL / webpage to PDF
+## What ships today
 
-### Content & Data
-- Extract text (per page + full export as .txt/.md)
-- Full-text search across uploaded PDFs (highlight matches)
-- Table extraction to CSV/Excel (PyMuPDF find_tables)
-- PDF to Markdown (structured conversion with headings/lists)
-- Link extractor (all hyperlinks with page numbers)
-- Barcode / QR code detection and decoding
-- Redaction (true content removal, not just black boxes)
+![Feature overview](assets/readme/feature-grid.png)
 
-### Forms
-- List and inspect AcroForm fields
-- Fill form fields (manual or batch from CSV/Excel)
-- Batch fill → ZIP of filled PDFs
-- Flatten options (rasterize fields, keep vectors)
+GhostPDF currently exposes `57` Streamlit render views across these areas:
 
-### View & Annotate
-- In-app PDF viewer (render pages inline with zoom/pan)
-- Annotation overlay (sticky notes, highlights, freehand drawings)
-- Side-by-side view (compare two PDFs visually)
+- document operations: merge, interleave, split, extract, reorder, rotate, crop, resize, reverse, duplicate, replace, booklet, and n-up layout
+- content workflows: OCR, text extraction, search, redaction, metadata editing, PDF to Markdown, table extraction, barcode detection, image extraction, and link extraction
+- review tools: diff/compare, audit reports, bookmarks, viewer, annotations, sticky notes, stamps, markup, measurements, and side-by-side inspection
+- forms and security: form inspection/fill, flattening, encryption, decryption, sanitize, watermarking, headers/footers, and page numbering
+- automation and delivery: batch operations, pipeline builder, workspace history, email delivery, and Google Drive export
 
-### Search & Review
-- Diff / compare two PDFs (visual diff + changed text summary)
-- Bookmark / outline viewer and editor
-- Audit report (encryption, permissions, metadata, embedded files)
+## Product Snapshot
 
-### Security
-- Encrypt PDFs (user + owner passwords, permission control)
-- Decrypt PDFs
-- Sanitize (remove metadata, embedded files, JS actions)
-- Watermark / text stamp (position, size, opacity, rotation)
+![Dockerized app sidebar](assets/readme/docker-home-sidebar.png)
 
-### OCR
-- Convert scanned PDFs into searchable PDFs
-- Auto-detect missing text layer → suggest OCR
-- Deskew / denoise / threshold pre-processing
-- Output modes: searchable PDF, text + HOCR, JSON with bounding boxes
-- Multi-language support (e.g. `eng`, `eng+hin`)
-- DPI control for accuracy
+The UI is organized around a left-hand tool rail and a workspace model. Files are uploaded or converted into the active session, then reused across operations.
 
-### Automation & Files
-- Batch operations on multiple PDFs at once
-- Pipeline builder (queue operations: split → OCR → stamp → merge)
-- Project workspace with session history
-- Templates (saved operation presets)
-- Operation history with undo
-- Email result (send PDFs via SMTP as attachments)
-- Cloud export (upload to Google Drive via service account)
+## Stack
 
-### Optimize
-- Best-effort PDF compression (remove garbage, deflate streams)
+- `Streamlit` for the application shell and tool UI
+- `PyMuPDF` for rendering, OCR prep, search, tables, and many page-level operations
+- `pypdf` for structural PDF edits, forms, and encryption
+- `Pillow` for image handling
+- `pytesseract` for OCR
+- `pyzbar` for barcode and QR detection
+- `python-docx` and `python-pptx` for Office conversions
+- `SQLite` for optional local admin analytics
 
-### Premium / Free Tier
-- Core tools (merge, split, edit, extract, convert, search, watermark, viewer) are free
-- Advanced tools are premium-gated behind authentication
-- Ad-supported free tier with ads hidden for premium users
-
----
-
-## Running with Docker (Recommended)
+## Run with Docker
 
 ```bash
-docker run --rm -p 8443:8443 abijith13/pdf-manager:latest
+docker build -t ghostpdf .
+docker run --rm -p 8443:8443 ghostpdf
 ```
 
-Open in browser:
+Open [http://localhost:8443](http://localhost:8443).
 
-```
-http://localhost:8443
-```
+Notes:
 
-## Running Locally
+- the container includes `tesseract-ocr`, English OCR data, and `libzbar0`
+- Streamlit usage stats are disabled in the container
+- local analytics are disabled by default in the container
 
-### Requirements
+## Run locally
 
-- Python 3.11+ (3.13 supported)
-- Tesseract OCR (for OCR features)
+Requirements:
+
+- Python `3.12+`
+- Tesseract OCR installed and available on `PATH` if you want OCR outside Docker
 
 ```bash
+python -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements.txt
 streamlit run app.py --server.port 8443
 ```
 
-### OCR Setup
+On macOS or Linux:
 
-**Linux / Docker** — Tesseract is installed in the container.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+streamlit run app.py --server.port 8443
+```
 
-**Windows** — Install Tesseract OCR and ensure `tesseract.exe` is on PATH, or configure its path inside `pdf_ops.py`.
+## Configuration
 
-### Environment Variables (Optional)
+The app works without extra configuration for the core local PDF flows. The environment variables below are only needed for optional features.
 
-For email and cloud export features, add to your `.env` file:
+### Auth and premium gating
 
 ```env
-# SMTP (Email Result)
-SMTP_HOST=smtp.gmail.com
+APP_URL=http://localhost:8443
+FIREBASE_API_KEY=
+FIREBASE_AUTH_DOMAIN=
+FIREBASE_PROJECT_ID=
+ADMIN_USERNAME=
+ADMIN_PASSWORD=
+```
+
+### Email delivery
+
+```env
+SMTP_HOST=
 SMTP_PORT=587
 SMTP_USER=
 SMTP_PASSWORD=
 SMTP_FROM=
+```
 
-# Google Drive (Cloud Export)
+### Google Drive export
+
+```env
 GOOGLE_DRIVE_CREDENTIALS_JSON=
 GOOGLE_DRIVE_FOLDER_ID=
 ```
 
----
+### Ads
 
-## Privacy & Security
-
-GhostPDF is built for people who take privacy seriously:
-
-- **Zero server uploads** — all files stay on your machine
-- **No accounts required** — use every core tool anonymously
-- **No telemetry** — Streamlit usage stats disabled
-- **No external APIs** — unless you explicitly configure email/cloud export
-- **Memory-only processing** — files are never written to disk
-- **Safe for confidential documents** — legal, medical, financial, personal
-
-## Project Structure
-
-```
-.
-├── app.py             # Streamlit UI + tool renderers
-├── pdf_ops.py         # All PDF operations (backend)
-├── viewer.py          # PDF viewer, annotate, side-by-side
-├── auth.py            # Authentication & login
-├── ads.py             # Ad rendering (free tier)
-├── requirements.txt
-├── Dockerfile
-├── Roadmap.md
-└── README.md
+```env
+ADSENSE_PUBLISHER_ID=
+AD_SLOT_HOME_BANNER=
+AD_SLOT_TOOL_TOP=
+AD_SLOT_SIDEBAR=
+AD_SLOT_RESULT=
 ```
 
-## Tech Stack
+### Optional local analytics
 
-- **Streamlit** — UI framework
-- **PyMuPDF (fitz)** — rendering, thumbnails, tables, optimization
-- **pypdf** — structure edits, forms, encryption, bookmarks
-- **Tesseract OCR** — searchable PDFs
-- **Pillow** — image handling
-- **pyzbar** — barcode / QR detection
-- **python-pptx / python-docx** — Office conversions
-- **Docker** — portable deployment
+Analytics are now opt-in.
 
-## Roadmap
+```env
+GHOSTPDF_ENABLE_ANALYTICS=1
+```
 
-See [Roadmap.md](Roadmap.md) for the full list of planned features including Acrobat-inspired additions like inline text editing, e-signatures, stamp library, Bates numbering, and more.
+When enabled, GhostPDF stores usage events in a local SQLite database and exposes an admin dashboard inside the app.
+
+## Privacy and deployment model
+
+GhostPDF is best understood as a self-hosted, local-first app rather than a pure offline binary.
+
+By default:
+
+- Streamlit usage telemetry is disabled
+- app analytics are disabled unless `GHOSTPDF_ENABLE_ANALYTICS=1`
+- document processing happens inside your running app session or container
+
+Optional features can introduce network calls if you configure them:
+
+- Firebase authentication
+- SMTP delivery
+- Google Drive export
+- ads
+- IP geolocation inside the analytics module, but only when analytics are explicitly enabled
+
+## Project layout
+
+```text
+app.py          Streamlit application shell and tool routing
+pdf_ops.py      Core PDF operations
+viewer.py       Viewer, annotations, markup, notes, and compare surfaces
+auth.py         Firebase and admin authentication flows
+analytics.py    Optional local analytics and dashboard
+ads.py          Ad rendering hooks for the free tier
+assets/         UI CSS, JS, and README images
+tests/          Feature-focused tests for review tooling
+```
+
+## Development notes
+
+- the current UI branding is `GhostPDF`
+- the package metadata version is aligned to `0.6.0`
+- the repo is now licensed under `Apache-2.0`
+
+## License
+
+This project is licensed under [Apache-2.0](LICENSE).
