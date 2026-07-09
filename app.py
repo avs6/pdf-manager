@@ -86,6 +86,7 @@ from pdf_ops import (
 )
 
 _VERSION = "0.6.0"
+_TAGLINE = "Local-first PDF workspace for editing, conversion, OCR, review, and export"
 
 _ASSETS_DIR = Path(__file__).parent / "assets"
 
@@ -490,7 +491,7 @@ with st.sidebar:
     st.markdown(f"""
     <div class="brand-header">
         <h1>GhostPDF <span class="ver">v{_VERSION}</span></h1>
-        <div class="tagline">Your PDFs. Nobody's business.</div>
+        <div class="tagline">{_TAGLINE}</div>
     </div>
     """, unsafe_allow_html=True)
 
@@ -548,7 +549,7 @@ def render_home() -> None:
     st.markdown(f"""
     <div class="brand-header">
         <h1>GhostPDF <span class="ver">v{_VERSION}</span></h1>
-        <div class="tagline">Local-first PDF workspace for editing, conversion, OCR, review, and export</div>
+        <div class="tagline">{_TAGLINE}</div>
     </div>
     """, unsafe_allow_html=True)
 

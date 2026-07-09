@@ -10,7 +10,12 @@
 header[data-testid="stHeader"] { background: transparent !important; }
 
 /* Keep toolbar container but hide content */
-[data-testid="stToolbar"] > * { display: none !important; }
+[data-testid="stToolbar"],
+[data-testid="stToolbar"] > *,
+[data-testid="stActions"] {
+  display: none !important;
+  visibility: hidden !important;
+}
 
 /* Re-enable ONLY the sidebar open button (collapsed control) */
 button[aria-label="Open sidebar"],
@@ -80,6 +85,10 @@ button[title="Show sidebar"]:hover,
   padding: 0.25rem 0.5rem 2rem 0.5rem;
 }
 
+section.main > div:first-child {
+  padding-top: 0 !important;
+}
+
 /* The main “glass” surface behind all content */
 section.main .block-container {
   background: rgba(10, 16, 28, 0.55);
@@ -122,6 +131,8 @@ h1, h2, h3 {
   color: rgba(226, 232, 240, 0.68);
   font-size: 0.92rem;
   margin-top: 0.35rem;
+  max-width: 56rem;
+  line-height: 1.45;
 }
 
 .brand-header .ver {
