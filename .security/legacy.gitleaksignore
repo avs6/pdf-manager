@@ -1,0 +1,3 @@
+# Exact audited legacy locations only; new occurrences must fail.
+# Never regenerate automatically or add an exception for a real credential.
+06c4518298dbd5ec378dbbbb247a29c15147fdd5:app.py:generic-api-key:2261
